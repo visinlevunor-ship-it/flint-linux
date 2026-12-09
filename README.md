@@ -105,7 +105,7 @@ pkg kernels default zen           # make it the default
 flint-install                     # put Flint on a disk
 flint-setup                       # user, passwords, name, time zone, Wi-Fi (as root)
 
-suspend                           # also poweroff, reboot: no root needed in the power group
+suspend                           # and /sbin/poweroff, /sbin/reboot: no root needed in the power group
 ```
 
 - **Closing the lid suspends**, unless an external monitor is connected. Set `lid=ignore` in
