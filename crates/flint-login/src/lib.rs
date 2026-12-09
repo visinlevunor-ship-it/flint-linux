@@ -67,7 +67,12 @@ pub fn main(_args: Vec<String>) -> i32 {
 
 fn banner() {
     let tty = tty_name().unwrap_or_else(|| "?".to_string());
-    println!("\n{} on {tty}\n", version::long());
+    if flint_core::live::is_live() {
+        println!("\n{} Live on {tty}", version::long());
+        println!("Live session: nothing is saved. Everything you change is gone after a reboot.\n");
+    } else {
+        println!("\n{} on {tty}\n", version::long());
+    }
 }
 
 fn tty_name() -> Option<String> {

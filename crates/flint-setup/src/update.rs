@@ -136,6 +136,9 @@ fn run(args: &[String]) -> Result<i32, String> {
     if unsafe { libc::geteuid() } != 0 {
         return Err("run it as root".into());
     }
+    if flint_core::live::is_live() {
+        return Err("this is a live session, which never changes the stick; boot the normal entry to update".into());
+    }
     if !Path::new(BOOT).join("FLINT/KERNEL").is_file() {
         return Err("the Flint boot partition is not mounted at /boot".into());
     }

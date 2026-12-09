@@ -6,7 +6,7 @@
 # The partition Flint booted from, at /boot: drivers, firmware and saved settings live there.
 /sbin/mountboot --wait 15
 # Keep changes across reboots on the data partition of the boot disk (made on first boot
-# from a USB stick); built into init. Boot with flint.persist=0 to skip it.
+# from a USB stick); built into init. Live sessions (flint.live=1) skip it.
 @persist
 # All the other drivers (network, Wi-Fi, graphics, ...), loaded from the boot partition.
 /sbin/modload --attach /boot/FLINT/DRIVERS --coldplug --wait 10

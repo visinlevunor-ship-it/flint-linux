@@ -9,7 +9,8 @@
 //! On a USB stick written from the disk image there is no data partition at first: the
 //! first boot creates one in the free space after the boot partition and formats it. That
 //! only happens on removable or USB disks; an internal disk gets one from the installer.
-//! `flint.persist=0` on the kernel command line boots without any of this (nothing saved).
+//! A live session (`flint.live=1`, or the older `flint.persist=0`, on the kernel command
+//! line) skips all of this: no data partition is looked for or made, and nothing is saved.
 
 use std::ffi::CString;
 use std::fs;
@@ -128,6 +129,20 @@ pub fn wait_for(path: &str, timeout: Duration) -> bool {
     Path::new(path).exists()
 }
 
+/// Zero the first and last MiB of a partition, so nothing that was there before (an old
+/// file system's signature, the disk image's old backup GPT, which ends up just inside the
+/// data partition) is still found by firmware or tools probing it.
+fn wipe_ends<F: io::Write + io::Seek>(f: &mut F, size: u64) -> io::Result<()> {
+    const MIB: u64 = 1 << 20;
+    let zeros = vec![0u8; MIB as usize];
+    for start in [0, size.saturating_sub(MIB)] {
+        let len = MIB.min(size - start) as usize;
+        f.seek(io::SeekFrom::Start(start))?;
+        f.write_all(&zeros[..len])?;
+    }
+    Ok(())
+}
+
 /// Format a partition device as Flint's data filesystem.
 pub fn format_data(dev: &str) -> io::Result<()> {
     let mut f = fs::OpenOptions::new().write(true).custom_flags(libc::O_EXCL).open(dev)?;
@@ -135,6 +150,7 @@ pub fn format_data(dev: &str) -> io::Result<()> {
         use std::io::Seek;
         f.seek(io::SeekFrom::End(0))?
     };
+    wipe_ends(&mut f, size)?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32);
     ext4::mkfs(&mut f, 0, size, &ext4::Options { label: DATA_LABEL.into(), uuid: None, time: now })?;
     f.sync_all()
@@ -194,8 +210,7 @@ fn boot_partition() -> Option<String> {
 
 /// Switch to the persistent root. `Ok(None)`: nothing to do (live session).
 pub fn setup() -> Result<Option<String>, String> {
-    let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
-    if cmdline.split_whitespace().any(|w| w == "flint.persist=0") {
+    if flint_core::live::is_live() {
         return Ok(None);
     }
     if sys::is_mounted(DATA_DIR) {
@@ -277,6 +292,19 @@ pub fn setup() -> Result<Option<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wipes_both_ends() {
+        let mut disk = io::Cursor::new(vec![0xAAu8; 3 << 20]);
+        wipe_ends(&mut disk, 3 << 20).unwrap();
+        let v = disk.into_inner();
+        assert!(v[..1 << 20].iter().all(|&b| b == 0));
+        assert!(v[1 << 20..2 << 20].iter().all(|&b| b == 0xAA));
+        assert!(v[2 << 20..].iter().all(|&b| b == 0));
+        let mut small = io::Cursor::new(vec![0xAAu8; 1000]);
+        wipe_ends(&mut small, 1000).unwrap();
+        assert!(small.into_inner().iter().all(|&b| b == 0));
+    }
 
     #[test]
     fn names() {

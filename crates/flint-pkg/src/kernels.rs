@@ -55,6 +55,10 @@ fn boot_dir(root: &Path) -> Option<PathBuf> {
     if root != Path::new("/") {
         return None;
     }
+    // A live session never changes the boot partition (it is mounted read-only).
+    if fs::read_to_string("/proc/cmdline").is_ok_and(|c| flint_core::live::is_live_cmdline(&c)) {
+        return None;
+    }
     let b = PathBuf::from("/boot/FLINT");
     (b.join("BOOT.CFG").is_file() && b.join("KERNEL").is_file()).then_some(b)
 }

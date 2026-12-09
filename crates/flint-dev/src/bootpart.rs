@@ -167,9 +167,16 @@ pub fn mountboot(args: Vec<String>) -> i32 {
     }
     let src = format!("/dev/{dev}");
     let opts = "umask=0077,shortname=mixed,flush";
-    match sys::mount(&src, MOUNTPOINT, "vfat", libc::MS_NOATIME | libc::MS_NOSUID | libc::MS_NODEV, Some(opts)) {
+    // A live session still reads drivers and firmware from the boot partition, but must not
+    // change anything on it.
+    let live = flint_core::live::is_live();
+    let mut flags = libc::MS_NOATIME | libc::MS_NOSUID | libc::MS_NODEV;
+    if live {
+        flags |= libc::MS_RDONLY;
+    }
+    match sys::mount(&src, MOUNTPOINT, "vfat", flags, Some(opts)) {
         Ok(()) => {
-            eprintln!("mountboot: {src} mounted on {MOUNTPOINT}");
+            eprintln!("mountboot: {src} mounted on {MOUNTPOINT}{}", if live { " read-only (live session)" } else { "" });
             0
         }
         Err(e) => {

@@ -70,8 +70,14 @@ After that, init mounts the data partition and switches to an overlay root:
 
 Everything you change goes to the data partition. The base system itself is never modified, so
 `flint-update` can replace it without touching your data. On shutdown, init remounts the data
-partition read-only first, so it is always clean. The `flint.persist=0` boot option (the "live"
-menu entry) skips all of this.
+partition read-only first, so it is always clean.
+
+**Live sessions** (`flint.live=1` on the kernel command line; the "Live" menu entry, and
+every entry of the live image from `image/build-disk.sh --live`) skip all of this. No data
+partition is looked for or made, `mountboot` mounts the boot partition read-only (drivers and
+firmware are still read from it), and `flint-update` and `pkg kernels` refuse to change it.
+Everything written stays in RAM. The older `flint.persist=0` means the same. The live image
+carries the normal boot menu as `\FLINT\INSTALL.CFG`, and `flint-install` uses it.
 
 ## Kernels and updates
 

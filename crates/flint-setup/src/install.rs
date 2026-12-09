@@ -307,6 +307,7 @@ fn run(args: &[String]) -> Result<(), String> {
     // Boot partition: a copy of the running one, plus the loader where the boot entry points.
     println!("copying the boot partition to /dev/{boot_name}");
     let mut tree = fat::read_tree(Path::new("/boot"))?;
+    use_install_menu(&mut tree);
     let loader = Path::new("/boot/EFI/BOOT/BOOTX64.EFI");
     let len = fs::metadata(loader).map_err(|e| format!("{}: {e}", loader.display()))?.len();
     let efi_dir = tree.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case("EFI"));
@@ -351,4 +352,36 @@ fn run(args: &[String]) -> Result<(), String> {
     flint_core::sys::sync();
     println!("\nDone. Flint is installed on {}. Remove the USB stick and restart.", disk.name);
     Ok(())
+}
+
+/// A live image carries the normal boot menu as `\FLINT\INSTALL.CFG` next to its own live
+/// `BOOT.CFG`: the installed system gets the normal one.
+fn use_install_menu(tree: &mut [(String, fat::Node)]) {
+    let Some((_, fat::Node::Dir(flint))) = tree.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case("FLINT")) else { return };
+    let Some(i) = flint.iter().position(|(n, _)| n.eq_ignore_ascii_case("INSTALL.CFG")) else { return };
+    let (_, node) = flint.remove(i);
+    flint.retain(|(n, _)| !n.eq_ignore_ascii_case("BOOT.CFG"));
+    flint.push(("BOOT.CFG".to_string(), node));
+}
+
+#[cfg(test)]
+mod install_menu_tests {
+    use super::*;
+
+    #[test]
+    fn live_menu_is_replaced() {
+        let file = |s: &str| fat::Node::File(fat::Data::Bytes(s.as_bytes().to_vec()));
+        let mut tree = vec![("FLINT".to_string(), fat::Node::Dir(vec![("BOOT.CFG".into(), file("live")), ("KERNEL".into(), file("k")), ("INSTALL.CFG".into(), file("normal"))]))];
+        use_install_menu(&mut tree);
+        let fat::Node::Dir(f) = &tree[0].1 else { panic!() };
+        let names: Vec<&str> = f.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["KERNEL", "BOOT.CFG"]);
+        assert!(matches!(&f[1].1, fat::Node::File(fat::Data::Bytes(b)) if b == b"normal"));
+
+        // a normal image: nothing changes
+        let mut tree = vec![("FLINT".to_string(), fat::Node::Dir(vec![("BOOT.CFG".into(), file("normal"))]))];
+        use_install_menu(&mut tree);
+        let fat::Node::Dir(f) = &tree[0].1 else { panic!() };
+        assert_eq!(f.len(), 1);
+    }
 }

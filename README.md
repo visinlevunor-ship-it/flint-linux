@@ -61,6 +61,24 @@ dd if=target/flint.img of=/dev/sdX bs=1M    # Linux   (lsblk)
 **3. Boot from the stick.** The boot menu key is usually F12, F10 or Esc.
 Log in as `root` with the password `flint`, then change the password right away with `passwd`.
 
+**A live image** keeps nothing, and it is quicker to write and to boot:
+
+```sh
+image/build-disk.sh --live    # -> target/flint-live.img (+ target/flint-live.iso with xorriso)
+```
+
+- It is only as big as its files (about 270 MB), with no data partition, and it never makes
+  one, so nothing on it is sized to the stick.
+- Every boot menu entry says **Live** and boots with `flint.live=1`. The stick is mounted
+  read-only, and everything you change lives in RAM and is gone after a reboot. The login
+  banner says so too.
+- `flint-update` and `pkg kernels` won't change the stick in a live session. `pkg install`
+  works, until the next reboot.
+- `flint-install` works from it, and the installed system gets the normal boot menu.
+- The `.iso` is a hybrid image for UEFI. Write it to a USB stick like the `.img`, or attach it
+  to a VM as a disk. It needs `xorriso`; without it you get only the `.img`. Booted as a
+  CD/DVD (`-cdrom`), Flint starts but can't find its drivers, so use it as a disk.
+
 Or try it in a VM:
 
 ```sh
@@ -96,7 +114,7 @@ fzf, zoxide, jq, btop, htop** and **fastfetch**.
 - **Whole disk:** the disk is erased, after you type its name to confirm.
 
 The boot menu is `\FLINT\BOOT.CFG` on the stick, a plain text file you can edit on any computer.
-To boot without saving anything to the stick, pick **live** in the boot menu.
+To boot without saving anything to the stick, pick **Flint Linux Live** in the boot menu.
 
 ## What's inside
 
