@@ -243,6 +243,9 @@ Flint has no systemd, but Wayland desktops (such as crywm) expect a few of its p
   otherwise.
 - **`devd`** gives the `audio` group `/dev/snd/*`, as it gives `video` the GPU and `input` the
   input devices.
+- **`devd`** also passes every device event on to netlink group 4 once it has dealt with it
+  (driver loaded, permissions set). That is where libudev-zero listens, so libinput in a
+  compositor sees mice, keyboards and monitors plugged in after it started.
 - **`flint-chkpwd`** (setuid root) lets a screen locker check the user's password without
   reading `/etc/shadow`. It takes no arguments and only checks the password of the user who
   runs it, read from stdin. Attempts are one at a time per user and a wrong one costs 2

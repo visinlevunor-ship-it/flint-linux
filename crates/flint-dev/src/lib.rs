@@ -198,7 +198,9 @@ pub fn modprobe(args: Vec<String>) -> i32 {
 }
 
 /// `devd`: load drivers for devices as they appear, and let the `video` and `input` groups
-/// open graphics cards and input devices (see [`access`]). Meant to run as a service.
+/// open graphics cards and input devices (see [`access`]). Every event is then passed on to
+/// netlink group 4, where libudev-zero (and so libinput in Wayland compositors) hears of
+/// hotplugged devices. Meant to run as a service.
 pub fn devd(args: Vec<String>) -> i32 {
     let verbose = args.iter().skip(1).any(|a| a == "-v");
     let sock = match uevent::Socket::open() {
@@ -244,6 +246,7 @@ pub fn devd(args: Vec<String>) -> i32 {
             }
         }
         if action != "add" {
+            sock.rebroadcast(&ev);
             continue;
         }
         if let Some(name) = ev.get("DEVNAME").filter(|n| access::rule_for(n).is_some()) {
@@ -269,6 +272,8 @@ pub fn devd(args: Vec<String>) -> i32 {
                 }
             }
         }
+        // Only now, with permissions set, tell libudev-zero users (libinput) about it.
+        sock.rebroadcast(&ev);
     }
 }
 

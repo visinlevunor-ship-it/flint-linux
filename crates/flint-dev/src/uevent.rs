@@ -47,6 +47,55 @@ impl Socket {
     }
 }
 
+/// The netlink group libudev-zero listens on for events a device manager has finished with
+/// (devices loaded, permissions set): libinput and the like learn about new devices here.
+pub const UDEV_GROUP: u32 = 4;
+
+/// The message for [`UDEV_GROUP`]: `KEY=VALUE\0` pairs, ACTION first and SEQNUM last as the
+/// kernel orders them, the rest sorted so the result does not depend on hash order.
+pub fn encode(ev: &HashMap<String, String>) -> Vec<u8> {
+    let rank = |k: &str| match k {
+        "ACTION" => 0,
+        "SEQNUM" => 2,
+        _ => 1,
+    };
+    let mut keys: Vec<&String> = ev.keys().collect();
+    keys.sort_by(|a, b| rank(a).cmp(&rank(b)).then(a.cmp(b)));
+    let mut out = Vec::new();
+    for k in keys {
+        out.extend_from_slice(k.as_bytes());
+        out.push(b'=');
+        out.extend_from_slice(ev[k].as_bytes());
+        out.push(0);
+    }
+    out
+}
+
+impl Socket {
+    /// Pass `ev` on to programs using libudev-zero (needs root). Errors are ignored: nobody
+    /// listening is the normal case.
+    pub fn rebroadcast(&self, ev: &HashMap<String, String>) {
+        let msg = encode(ev);
+        if msg.is_empty() || msg.len() > 8192 {
+            return; // libudev-zero reads at most 8 KiB
+        }
+        // SAFETY: a zeroed sockaddr_nl and a buffer valid for its length.
+        unsafe {
+            let mut addr: libc::sockaddr_nl = std::mem::zeroed();
+            addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
+            addr.nl_groups = UDEV_GROUP;
+            libc::sendto(
+                self.fd,
+                msg.as_ptr().cast(),
+                msg.len(),
+                libc::MSG_DONTWAIT,
+                (&addr as *const libc::sockaddr_nl).cast(),
+                std::mem::size_of::<libc::sockaddr_nl>() as u32,
+            );
+        }
+    }
+}
+
 impl Drop for Socket {
     fn drop(&mut self) {
         // SAFETY: closing our own descriptor.
@@ -78,5 +127,13 @@ mod tests {
         assert_eq!(m["SUBSYSTEM"], "usb");
         assert!(m["MODALIAS"].starts_with("usb:v0BDAp8153"));
         assert!(!m.contains_key("add@/devices/pci0000:00/usb1/1-2"));
+    }
+
+    #[test]
+    fn encodes_for_libudev_zero() {
+        let raw = b"add@/x\0SEQNUM=7\0SUBSYSTEM=input\0DEVNAME=input/event3\0ACTION=add\0DEVPATH=/devices/x\0";
+        let out = encode(&parse(raw));
+        assert_eq!(&out[..], &b"ACTION=add\0DEVNAME=input/event3\0DEVPATH=/devices/x\0SUBSYSTEM=input\0SEQNUM=7\0"[..]);
+        assert_eq!(parse(&out), parse(raw));
     }
 }
