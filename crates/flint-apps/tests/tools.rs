@@ -80,11 +80,11 @@ fn list_has_every_tool_and_program() {
     for tool in include_str!("../../flint-box/applets.txt").lines().filter(|l| !l.is_empty()) {
         assert!(listed.contains(&tool), "{tool} missing from flint --list");
     }
-    for prog in ["sh", "pkg", "init", "login", "poweroff", "reboot", "halt"] {
+    for prog in ["sh", "pkg", "init", "login", "poweroff", "reboot", "halt", "suspend", "powerd", "timesync"] {
         assert!(listed.contains(&prog), "{prog} missing from flint --list");
     }
     // Build-machine tools (flint-mkimage) are separate; only these flint-* programs belong.
-    assert!(!listed.iter().any(|n| n.starts_with("flint") && !matches!(*n, "flint-install" | "flint-update")), "no other flint-* names: {listed:?}");
+    assert!(!listed.iter().any(|n| n.starts_with("flint") && !matches!(*n, "flint-install" | "flint-setup" | "flint-update")), "no other flint-* names: {listed:?}");
 }
 
 #[test]

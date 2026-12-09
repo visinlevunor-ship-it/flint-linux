@@ -20,6 +20,7 @@ bin false
 bin fetch
 bin find
 sbin flint-install
+sbin flint-setup
 sbin flint-update
 bin free
 bin grep
@@ -49,6 +50,7 @@ sbin netd
 bin ping
 bin pkg
 sbin power
+sbin powerd
 sbin poweroff
 bin ps
 bin pwd
@@ -61,9 +63,11 @@ bin sh
 bin sleep
 bin sort
 bin stat
+sbin suspend
 bin sync
 bin tail
 bin tee
+sbin timesync
 bin touch
 bin tr
 bin true

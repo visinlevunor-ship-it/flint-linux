@@ -8,6 +8,8 @@
 # No shell and no quoting: fields are split on whitespace.
 devd    respawn   -           /sbin/devd
 netd    respawn   -           /sbin/netd
+powerd  respawn   -           /sbin/powerd
+timesync respawn  -           /sbin/timesync
 tty1    respawn   /dev/tty1   /sbin/login
 tty2    respawn   /dev/tty2   /sbin/login
 tty3    respawn   /dev/tty3   /sbin/login

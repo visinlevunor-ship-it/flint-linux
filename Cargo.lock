@@ -148,6 +148,7 @@ dependencies = [
 name = "flint-setup"
 version = "0.1.0"
 dependencies = [
+ "flint-auth",
  "flint-core",
  "flint-dev",
  "flint-disk",

@@ -1,0 +1,6 @@
+# powerd settings.
+#
+#   lid=suspend   closing the lid suspends (the default); not when an external display is
+#                 connected, or in the first 30 seconds after starting or waking up
+#   lid=ignore    closing the lid does nothing
+lid=suspend

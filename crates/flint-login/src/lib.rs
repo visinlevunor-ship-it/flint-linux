@@ -72,6 +72,11 @@ fn banner() {
         println!("Live session: nothing is saved. Everything you change is gone after a reboot.\n");
     } else {
         println!("\n{} on {tty}\n", version::long());
+        // Written by flint-setup (crates/flint-setup/src/firstboot.rs) when it finishes.
+        if !std::path::Path::new("/var/lib/flint/setup-done").exists() {
+            println!("First boot? Log in as root (password: flint) and run flint-setup to choose your");
+            println!("user name, passwords, time zone and Wi-Fi.\n");
+        }
     }
 }
 

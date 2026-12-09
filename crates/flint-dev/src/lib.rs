@@ -1,8 +1,9 @@
 //! Hardware support: `modload` (load drivers, by name or for every present device),
 //! `devd` (load drivers for devices that appear later, give graphics and input devices to
-//! their groups) and `lsmod`.
+//! their groups, mount USB sticks at /media) and `lsmod`.
 
 pub mod access;
+pub mod automount;
 pub mod bootpart;
 pub mod index;
 pub mod loader;
@@ -213,6 +214,7 @@ pub fn devd(args: Vec<String>) -> i32 {
     coldplug(&mut l, Path::new("/sys/devices"), Duration::from_millis(500), Duration::from_secs(5));
     let groups = fs::read_to_string(GROUPS).unwrap_or_default();
     access::apply_all(Path::new("/dev"), &groups);
+    automount::mount_present();
     loop {
         let ev = match sock.recv() {
             Ok(ev) => ev,
@@ -222,7 +224,21 @@ pub fn devd(args: Vec<String>) -> i32 {
                 continue;
             }
         };
-        if ev.get("ACTION").map(String::as_str) != Some("add") {
+        let action = ev.get("ACTION").map(String::as_str).unwrap_or("");
+        if ev.get("SUBSYSTEM").map(String::as_str) == Some("block") {
+            if let Some(dev) = ev.get("DEVNAME") {
+                match action {
+                    "add" => automount::report(dev, automount::mount(dev)),
+                    "remove" => {
+                        for t in automount::unmount(dev) {
+                            eprintln!("devd: /dev/{dev} removed, unmounted {t}");
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if action != "add" {
             continue;
         }
         if let Some(name) = ev.get("DEVNAME").filter(|n| access::rule_for(n).is_some()) {

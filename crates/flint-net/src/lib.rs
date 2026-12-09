@@ -13,8 +13,10 @@ pub mod nl80211;
 pub mod packet;
 pub mod ping;
 pub mod rtnl;
+pub mod timesync;
 pub mod wifi;
 
 pub use cli::net;
 pub use netd::netd;
 pub use ping::ping;
+pub use timesync::timesync;

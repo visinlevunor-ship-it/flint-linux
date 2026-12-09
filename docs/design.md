@@ -79,6 +79,21 @@ firmware are still read from it), and `flint-update` and `pkg kernels` refuse to
 Everything written stays in RAM. The older `flint.persist=0` means the same. The live image
 carries the normal boot menu as `\FLINT\INSTALL.CFG`, and `flint-install` uses it.
 
+## Power, time and removable disks
+
+- **`powerd`** (a service, as root) suspends when the lid closes: it reads the input device
+  with the SW_LID switch. It doesn't suspend when an external display is connected, or in the
+  first 30 seconds after starting or waking up, and `lid=ignore` in `/etc/flint/power` turns
+  it off. It also listens on `/run/flint/power.sock` (`root:power`, mode 0660, and every
+  sender checked with SO_PEERCRED), so members of the `power` group can run `poweroff`,
+  `reboot` and `suspend` without being root.
+- **`timesync`** (a service) sets the clock with SNTP at boot and every 6 hours. A reply counts
+  only if it answers our request (origin timestamp), comes from a synchronised server
+  (stratum 1 to 15), and gives a time between 2026-12-01 and 2100. It is not authenticated.
+- **`devd`** mounts partitions of removable disks at `/media/LABEL`, with `nosuid,nodev,noexec`,
+  owned by uid 1000. It never touches the boot disk. Labels are reduced to safe names, so a
+  label can't point outside `/media`. When the device goes away it is unmounted lazily.
+
 ## Kernels and updates
 
 - **Kernels** are packages (`linux-zen`, `linux-lts`, `linux-upstream`, built by

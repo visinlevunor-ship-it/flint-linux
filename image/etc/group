@@ -4,3 +4,4 @@ users:x:100:flint
 flint:x:1000:
 video:x:44:flint
 input:x:105:flint
+power:x:106:flint

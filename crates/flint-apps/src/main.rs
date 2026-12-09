@@ -12,6 +12,7 @@ const PROGRAMS: &[(&str, fn(Vec<String>) -> i32)] = &[
     ("devd", flint_dev::devd),
     ("fetch", flint_web::fetch),
     ("flint-install", flint_setup::install),
+    ("flint-setup", flint_setup::setup),
     ("flint-update", flint_setup::update),
     ("halt", flint_power::main),
     ("init", flint_init::main),
@@ -25,9 +26,12 @@ const PROGRAMS: &[(&str, fn(Vec<String>) -> i32)] = &[
     ("ping", flint_net::ping),
     ("pkg", flint_pkg::main),
     ("power", flint_power::main),
+    ("powerd", flint_power::powerd::powerd),
     ("poweroff", flint_power::main),
     ("reboot", flint_power::main),
     ("sh", flint_sh::main),
+    ("suspend", flint_power::main),
+    ("timesync", flint_net::timesync),
 ];
 
 const USAGE: &str = "usage: flint NAME [ARGS...]   run one of Flint's programs

@@ -89,6 +89,10 @@ fi
 cp "$BOOT" "$RFS/etc/flint/boot"
 cp "$SERVICES" "$RFS/etc/flint/services"
 cp "$ROOT/image/etc/flint/modules.blacklist" "$RFS/etc/flint/modules.blacklist"
+for f in power time; do
+    cp "$ROOT/image/etc/flint/$f" "$RFS/etc/flint/$f"
+    chmod 644 "$RFS/etc/flint/$f"
+done
 echo "flint" > "$RFS/etc/hostname"
 printf '127.0.0.1\tlocalhost flint\n::1\tlocalhost\n' > "$RFS/etc/hosts"
 # netd writes DNS servers to /run (a tmpfs); saved Wi-Fi networks live on the boot partition.

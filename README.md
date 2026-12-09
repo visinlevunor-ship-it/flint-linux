@@ -59,7 +59,8 @@ dd if=target/flint.img of=/dev/sdX bs=1M    # Linux   (lsblk)
 ```
 
 **3. Boot from the stick.** The boot menu key is usually F12, F10 or Esc.
-Log in as `root` with the password `flint`, then change the password right away with `passwd`.
+Log in as `root` with the password `flint`, then run `flint-setup`. It asks for your user name,
+both passwords, the computer's name, the time zone and a Wi-Fi network.
 
 **A live image** keeps nothing, and it is quicker to write and to boot:
 
@@ -102,7 +103,17 @@ pkg kernels install zen           # add one (it gets its own boot menu entry)
 pkg kernels default zen           # make it the default
 
 flint-install                     # put Flint on a disk
+flint-setup                       # user, passwords, name, time zone, Wi-Fi (as root)
+
+suspend                           # also poweroff, reboot: no root needed in the power group
 ```
+
+- **Closing the lid suspends**, unless an external monitor is connected. Set `lid=ignore` in
+  `/etc/flint/power` to turn that off.
+- **The clock is set from the network** at boot and every 6 hours (SNTP). The servers are in
+  `/etc/flint/time`.
+- **USB sticks and SD cards are mounted** at `/media/LABEL` when plugged in. Run
+  `umount /media/LABEL` before pulling one out.
 
 The [package repository](https://github.com/visinlevunor-ship-it/flint-packages) has 34 static
 packages, including **zsh, bash, neovim, tmux, git, curl, openssh, rsync, ripgrep, fd, bat, eza,
@@ -124,7 +135,7 @@ To boot without saving anything to the stick, pick **Flint Linux Live** in the b
 | **Shell & tools** | `sh` (job control, history, Tab, Ctrl-R) · `ls cat grep sed awk find vi less` and more (`flint --list`) |
 | **Users** | `login` · `su` · `passwd` (PBKDF2 password hashes) |
 | **Network** | `netd` (DHCP, Wi-Fi, WPA2) · `net` · `ping` · `fetch` (HTTP/HTTPS) |
-| **System** | `pkg` · `flint-install` · `flint-update` · `gzip` |
+| **System** | `pkg` · `flint-install` · `flint-update` · `flint-setup` · `powerd` (lid, suspend) · `timesync` (SNTP) · `gzip` |
 | **Crypto** | SHA-2, HMAC, PBKDF2, AES-GCM (AES-NI), X25519, Ed25519, HKDF, TLS 1.3, all in pure Rust |
 | **C library** | `flint-libc`: start-up, malloc, files, threads, signals, processes, sockets, DNS, math, unwinder |
 | **glibc programs** | `flint-glibc`: a dynamic loader and `libc.so.6` in one, on flint-libc, so binaries built for glibc (Firefox, Java, Minecraft) run |
@@ -135,6 +146,8 @@ To boot without saving anything to the stick, pick **Flint Linux Live** in the b
 
 Not there yet:
 - WPA3-only and enterprise Wi-Fi.
+- Authenticated time (NTS): the clock is set with plain SNTP.
+- Time zone data: without `/usr/share/zoneinfo` the clock shows UTC.
 - IPv6 address setup.
 - NVIDIA graphics beyond the basic framebuffer.
 - `sh` has no `trap`, aliases, `set -e`, arrays or `[[ ]]`.

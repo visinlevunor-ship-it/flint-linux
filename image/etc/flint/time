@@ -1,0 +1,4 @@
+# Time servers for timesync (SNTP), tried in order: one "server NAME" per line.
+# With no server lines, pool.ntp.org and time.cloudflare.com are used.
+server pool.ntp.org
+server time.cloudflare.com
