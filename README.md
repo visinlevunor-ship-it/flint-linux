@@ -112,6 +112,8 @@ suspend                           # and /sbin/poweroff, /sbin/reboot: no root ne
   `/etc/flint/power` to turn that off.
 - **The clock is set from the network** at boot and every 6 hours (SNTP). The servers are in
   `/etc/flint/time`.
+- **Screen brightness:** the `video` group (the `flint` user is in it) may set the
+  backlight, so `pkg install brightnessctl` works without root.
 - **USB sticks and SD cards are mounted** at `/media/LABEL` when plugged in. Run
   `umount /media/LABEL` before pulling one out.
 

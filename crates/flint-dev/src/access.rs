@@ -4,6 +4,9 @@
 //! started it and opens the graphics card and the input devices itself, so `devd` gives
 //! those to the `video` and `input` groups (the members are listed in /etc/group). A group
 //! that does not exist leaves the device as it is.
+//!
+//! The screen backlight (`/sys/class/backlight/*/brightness`) goes to the `video` group too,
+//! group-writable, so brightness keys and brightnessctl work without root.
 
 use std::fs;
 use std::io;
@@ -64,6 +67,21 @@ pub fn apply_all(dev: &Path, groups: &str) -> usize {
     n
 }
 
+/// Let the `video` group set the brightness of every backlight under `class` (normally
+/// /sys/class/backlight). Returns how many were changed.
+pub fn apply_backlights(class: &Path, groups: &str) -> usize {
+    let Some(gid) = group_id(groups, "video") else { return 0 };
+    let Ok(rd) = fs::read_dir(class) else { return 0 };
+    let mut n = 0;
+    for e in rd.flatten() {
+        let f = e.path().join("brightness");
+        let ok = std::os::unix::fs::chown(&f, None, Some(gid)).is_ok()
+            && fs::metadata(&f).and_then(|m| fs::set_permissions(&f, fs::Permissions::from_mode(m.permissions().mode() & 0o777 | 0o020))).is_ok();
+        n += usize::from(ok);
+    }
+    n
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,6 +133,24 @@ mod tests {
         fs::set_permissions(dir.join("dri/card1"), fs::Permissions::from_mode(0o600)).unwrap();
         assert!(!apply(&dir, "dri/card1", "root:x:0:\n").unwrap());
         assert_eq!(mode("dri/card1"), 0o600);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn backlights_become_group_writable() {
+        let dir = std::env::temp_dir().join(format!("flint-backlight-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("amdgpu_bl1")).unwrap();
+        let f = dir.join("amdgpu_bl1/brightness");
+        fs::write(&f, b"100").unwrap();
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o644)).unwrap();
+        // SAFETY: getgid has no preconditions.
+        let gid = unsafe { libc::getgid() };
+        assert_eq!(apply_backlights(&dir, "root:x:0:
+"), 0); // no video group
+        assert_eq!(apply_backlights(&dir, &format!("video:x:{gid}:
+")), 1);
+        assert_eq!(fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o664);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

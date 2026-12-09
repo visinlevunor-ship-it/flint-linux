@@ -22,6 +22,7 @@ pub use bootpart::mountboot;
 
 const BLACKLIST: &str = "/etc/flint/modules.blacklist";
 const GROUPS: &str = "/etc/group";
+const BACKLIGHTS: &str = "/sys/class/backlight";
 
 const MODLOAD_USAGE: &str = "usage: modload MODULE [PARAM=VALUE...]   load a module and what it needs
        modload -r MODULE...                   unload modules
@@ -214,6 +215,7 @@ pub fn devd(args: Vec<String>) -> i32 {
     coldplug(&mut l, Path::new("/sys/devices"), Duration::from_millis(500), Duration::from_secs(5));
     let groups = fs::read_to_string(GROUPS).unwrap_or_default();
     access::apply_all(Path::new("/dev"), &groups);
+    access::apply_backlights(Path::new(BACKLIGHTS), &groups);
     automount::mount_present();
     loop {
         let ev = match sock.recv() {
@@ -225,6 +227,9 @@ pub fn devd(args: Vec<String>) -> i32 {
             }
         };
         let action = ev.get("ACTION").map(String::as_str).unwrap_or("");
+        if action == "add" && ev.get("SUBSYSTEM").map(String::as_str) == Some("backlight") {
+            access::apply_backlights(Path::new(BACKLIGHTS), &fs::read_to_string(GROUPS).unwrap_or_default());
+        }
         if ev.get("SUBSYSTEM").map(String::as_str) == Some("block") {
             if let Some(dev) = ev.get("DEVNAME") {
                 match action {
