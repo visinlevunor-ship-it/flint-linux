@@ -92,7 +92,6 @@ sys!(copy_file_range(a: c_int, ao: P, b: c_int, bo: P, n: size_t, f: u32) -> isi
 sys!(fallocate(fd: c_int, m: c_int, o: off_t, l: off_t) -> c_int = 285);
 sys!(fallocate64(fd: c_int, m: c_int, o: off_t, l: off_t) -> c_int = 285);
 sys!(readahead(fd: c_int, o: off_t, n: size_t) -> isize = 187);
-sys!(flock(fd: c_int, op: c_int) -> c_int = 73);
 sys!(close_range(a: u32, b: u32, f: c_int) -> c_int = 436);
 sys!(statx(d: c_int, p: CP, f: c_int, m: u32, b: P) -> c_int = 332);
 sys!(fstatfs(fd: c_int, b: P) -> c_int = 138);
