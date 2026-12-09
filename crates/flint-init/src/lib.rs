@@ -54,13 +54,28 @@ fn cli(argv: &[String]) -> i32 {
 fn check(dir: &str) -> i32 {
     let dir_path = Path::new(dir);
     let mut ok = true;
-    match config::load_services(dir_path) {
-        Ok(Some(s)) => println!("{dir}/services: ok, {} service(s)", s.len()),
-        Ok(None) => println!("{dir}/services: not present, the built-in default would be used"),
+    let base = match config::load_services(dir_path) {
+        Ok(Some(s)) => {
+            println!("{dir}/services: ok, {} service(s)", s.len());
+            s
+        }
+        Ok(None) => {
+            println!("{dir}/services: not present, the built-in default would be used");
+            config::default_services()
+        }
         Err(e) => {
             eprintln!("{e}");
             ok = false;
+            Vec::new()
         }
+    };
+    let (added, errors) = config::load_dropins(dir_path, &base);
+    if !added.is_empty() {
+        println!("{dir}/services.d: ok, {} service(s)", added.len());
+    }
+    for e in &errors {
+        eprintln!("{e}");
+        ok = false;
     }
     match config::load_tasks(dir_path) {
         Ok(Some(t)) => println!("{dir}/boot: ok, {} task(s)", t.len()),
@@ -109,6 +124,12 @@ fn run() -> ! {
             config::default_services()
         }
     };
+    let (added, errors) = config::load_dropins(dir, &services);
+    for e in &errors {
+        flint_err!("{e}");
+    }
+    let mut services = services;
+    services.extend(added);
 
     let mut sup = Supervisor::new(services);
     loop {

@@ -33,7 +33,7 @@ SERVICES=${SERVICES:-$ROOT/image/etc/flint/services.qemu}
 BOOT=${BOOT:-$ROOT/image/etc/flint/boot.qemu}
 OUT=${1:-$ROOT/target/flint-base.img}
 
-for f in flint su passwd; do
+for f in flint su passwd flint-chkpwd; do
     [ -x "$BINDIR/$f" ] || { echo "missing $BINDIR/$f (build with: cargo build --release --workspace --target $TARGET)" >&2; exit 1; }
 done
 MKIMAGE="$HOSTBIN/flint-mkimage"
@@ -64,11 +64,13 @@ done < "$ROOT/crates/flint-apps/apps.txt"
 # The kernel starts /init as PID 1.
 ln -s sbin/init "$RFS/init"
 
-# su and passwd are setuid root, so they are separate small binaries. Never set that bit on
-# /bin/flint: it would run every program as root.
+# su, passwd and flint-chkpwd (screen lockers check your password with it) are setuid root,
+# so they are separate small binaries. Never set that bit on /bin/flint: it would run every
+# program as root.
 cp "$BINDIR/su" "$RFS/bin/su"
 cp "$BINDIR/passwd" "$RFS/bin/passwd"
-chmod 4755 "$RFS/bin/su" "$RFS/bin/passwd"
+cp "$BINDIR/flint-chkpwd" "$RFS/sbin/flint-chkpwd"
+chmod 4755 "$RFS/bin/su" "$RFS/bin/passwd" "$RFS/sbin/flint-chkpwd"
 
 # Programs on flint-rt (no libc at all), kept out of PATH.
 if [ -x "$RTBINDIR/flint-version" ]; then

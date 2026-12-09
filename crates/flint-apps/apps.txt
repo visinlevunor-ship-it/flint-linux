@@ -35,6 +35,7 @@ bin kill
 bin less
 bin ln
 sbin login
+bin loginctl
 bin ls
 bin lsmod
 bin mkdir
@@ -79,4 +80,5 @@ bin wc
 bin which
 bin whoami
 bin xargs
+bin xdg-open
 bin zcat

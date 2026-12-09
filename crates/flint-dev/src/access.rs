@@ -23,8 +23,16 @@ const RULES: &[(&str, &str, u32)] = &[
     ("input/mice", "input", 0o660),
 ];
 
+/// Sound devices: everything in /dev/snd (controlC0, pcmC0D0p, seq, timer...) goes to the
+/// `audio` group.
+const SOUND: (&str, &str, u32) = ("snd/", "audio", 0o660);
+
 /// The group and mode for a device name like `dri/card0`, if it has a rule.
 pub fn rule_for(devname: &str) -> Option<(&'static str, u32)> {
+    if let Some(rest) = devname.strip_prefix(SOUND.0) {
+        let ok = !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric());
+        return ok.then_some((SOUND.1, SOUND.2));
+    }
     RULES.iter().find_map(|&(prefix, group, mode)| {
         let rest = devname.strip_prefix(prefix)?;
         rest.bytes().all(|b| b.is_ascii_digit()).then_some((group, mode))
@@ -54,7 +62,7 @@ pub fn apply(dev: &Path, devname: &str, groups: &str) -> io::Result<bool> {
 /// Apply the rules to every device already in `dev`. Returns how many were changed.
 pub fn apply_all(dev: &Path, groups: &str) -> usize {
     let mut n = 0;
-    for sub in ["", "dri", "input"] {
+    for sub in ["", "dri", "input", "snd"] {
         let Ok(rd) = fs::read_dir(dev.join(sub)) else { continue };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -99,6 +107,11 @@ mod tests {
         assert_eq!(rule_for("dri/by-path"), None);
         assert_eq!(rule_for("fbdev"), None);
         assert_eq!(rule_for("sda"), None);
+        assert_eq!(rule_for("snd/pcmC0D0p"), Some(("audio", 0o660)));
+        assert_eq!(rule_for("snd/controlC1"), Some(("audio", 0o660)));
+        assert_eq!(rule_for("snd/seq"), Some(("audio", 0o660)));
+        assert_eq!(rule_for("snd/"), None);
+        assert_eq!(rule_for("snd/by-path/x"), None);
     }
 
     #[test]

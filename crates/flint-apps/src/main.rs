@@ -7,6 +7,8 @@
 
 use std::path::Path;
 
+mod open;
+
 /// Programs other than the core tools from flint-box.
 const PROGRAMS: &[(&str, fn(Vec<String>) -> i32)] = &[
     ("devd", flint_dev::devd),
@@ -17,6 +19,7 @@ const PROGRAMS: &[(&str, fn(Vec<String>) -> i32)] = &[
     ("halt", flint_power::main),
     ("init", flint_init::main),
     ("login", flint_login::main),
+    ("loginctl", flint_power::loginctl::main),
     ("lsmod", flint_dev::lsmod),
     ("modload", flint_dev::modload),
     ("modprobe", flint_dev::modprobe),
@@ -32,6 +35,7 @@ const PROGRAMS: &[(&str, fn(Vec<String>) -> i32)] = &[
     ("sh", flint_sh::main),
     ("suspend", flint_power::main),
     ("timesync", flint_net::timesync),
+    ("xdg-open", open::main),
 ];
 
 const USAGE: &str = "usage: flint NAME [ARGS...]   run one of Flint's programs

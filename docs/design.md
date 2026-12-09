@@ -8,7 +8,7 @@ Every Flint program lives in `/bin/flint`, which picks what to run by the name i
 as. `sh`, `ls`, `pkg`, `init`, `net`, `ping` and the rest are links to it, and `flint --list`
 shows them all. This keeps Flint small on disk and means one build covers everything.
 
-`su` and `passwd` are separate binaries because they are setuid root. `/bin/flint` must never
+`su`, `passwd` and `flint-chkpwd` are separate binaries because they are setuid root. `/bin/flint` must never
 be setuid, because then it would run every program as root.
 
 ## Booting
@@ -23,7 +23,9 @@ be setuid, because then it would run every program as root.
    `mountboot` finds the right stick even when several are plugged in.
 4. **`init`** runs `/etc/flint/boot` (commands in order), then starts the services in
    `/etc/flint/services`. Services can respawn (with backoff) or run once. Neither file allows
-   shell syntax or quoting. `init --check DIR` validates them without booting.
+   shell syntax or quoting. `init --check DIR` validates them without booting. Packages add
+   services as `/etc/flint/services.d/*.conf` files in the same format. A broken file, or one
+   that reuses a service name, is left out whole and logged, and the rest still start.
 
 ## Drivers
 
@@ -87,6 +89,8 @@ carries the normal boot menu as `\FLINT\INSTALL.CFG`, and `flint-install` uses i
   it off. It also listens on `/run/flint/power.sock` (`root:power`, mode 0660, and every
   sender checked with SO_PEERCRED), so members of the `power` group can run `poweroff`,
   `reboot` and `suspend` without being root.
+- **`loginctl suspend|reboot|poweroff`** does the same through powerd, for desktop programs
+  written for systemd-logind. There is no hibernate.
 - **`timesync`** (a service) sets the clock with SNTP at boot and every 6 hours. A reply counts
   only if it answers our request (origin timestamp), comes from a synchronised server
   (stratum 1 to 15), and gives a time between 2026-12-01 and 2100. It is not authenticated.
@@ -205,6 +209,7 @@ crates/flint-power     poweroff / reboot / halt
 crates/flint-login     getty + login
 crates/flint-passwd    passwd (setuid)
 crates/flint-su        su (setuid)
+crates/flint-chkpwd    checks the caller's own password, for screen lockers (setuid)
 crates/flint-sh        shell
 crates/flint-box       core tools
 crates/flint-pkg       package manager
@@ -227,3 +232,20 @@ tests/                 pty and QEMU end-to-end tests
 `.cargo/config.toml` makes builds for `x86_64-unknown-linux-musl` link with `rust-lld` and
 none of the musl files that come with that target. If your Rust install has no `rust-lld`, set
 `CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=ld.lld` (FreeBSD's base system has it).
+
+## Desktop support
+
+Flint has no systemd, but Wayland desktops (such as crywm) expect a few of its pieces:
+
+- **`login`** creates `/run/user/UID` (owned by the user, mode 0700, on the /run tmpfs) and sets
+  `XDG_RUNTIME_DIR`, where Wayland, PipeWire and D-Bus put their sockets. It checks the
+  directory is a real directory with the right owner and mode, and leaves the variable unset
+  otherwise.
+- **`devd`** gives the `audio` group `/dev/snd/*`, as it gives `video` the GPU and `input` the
+  input devices.
+- **`flint-chkpwd`** (setuid root) lets a screen locker check the user's password without
+  reading `/etc/shadow`. It takes no arguments and only checks the password of the user who
+  runs it, read from stdin. Attempts are one at a time per user and a wrong one costs 2
+  seconds. Exit 0 means right, 1 wrong.
+- **`xdg-open`** opens URLs, folders and files with the first installed program for their kind,
+  from `~/.config/flint/open`, then `/etc/flint/open`, then a built-in list.

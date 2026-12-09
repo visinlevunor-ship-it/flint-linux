@@ -17,6 +17,7 @@ members = [
     "crates/flint-mkimage",
     "crates/flint-net",
     "crates/flint-passwd",
+    "crates/flint-chkpwd",
     "crates/flint-pkg",
     "crates/flint-setup",
     "crates/flint-sh",

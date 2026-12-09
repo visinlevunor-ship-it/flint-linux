@@ -5,6 +5,7 @@
 //! and calls reboot(2) directly. Users who are not root are served by `powerd` when they
 //! are in the `power` group (see [`powerd`]).
 
+pub mod loginctl;
 pub mod powerd;
 
 use std::path::Path;

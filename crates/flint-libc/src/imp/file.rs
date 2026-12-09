@@ -488,6 +488,11 @@ pub unsafe extern "C" fn truncate(path: *const c_char, len: off_t) -> c_int {
 pub unsafe extern "C" fn fdatasync(fd: c_int) -> c_int {
     ret_i(sys::sc1(75, fd as isize as usize))
 }
+/// flock(2): advisory whole-file locks (syscall 73).
+#[no_mangle]
+pub unsafe extern "C" fn flock(fd: c_int, op: c_int) -> c_int {
+    ret_i(sys::sc2(73, fd as isize as usize, op as isize as usize))
+}
 #[no_mangle]
 pub unsafe extern "C" fn pread(fd: c_int, buf: *mut c_void, n: size_t, off: off_t) -> ssize_t {
     ret(sc4(17, fd as isize as usize, buf as usize, n, off as usize))

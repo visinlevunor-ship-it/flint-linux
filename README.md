@@ -135,9 +135,9 @@ To boot without saving anything to the stick, pick **Flint Linux Live** in the b
 |---|---|
 | **Boot** | `flint-boot` (UEFI loader with a menu) · `init` (PID 1, supervises services) · `modload`/`devd` (drivers, hotplug) |
 | **Shell & tools** | `sh` (job control, history, Tab, Ctrl-R) · `ls cat grep sed awk find vi less` and more (`flint --list`) |
-| **Users** | `login` · `su` · `passwd` (PBKDF2 password hashes) |
+| **Users** | `login` · `su` · `passwd` (PBKDF2 password hashes) · `flint-chkpwd` (for screen lockers) |
 | **Network** | `netd` (DHCP, Wi-Fi, WPA2) · `net` · `ping` · `fetch` (HTTP/HTTPS) |
-| **System** | `pkg` · `flint-install` · `flint-update` · `flint-setup` · `powerd` (lid, suspend) · `timesync` (SNTP) · `gzip` |
+| **System** | `pkg` · `flint-install` · `flint-update` · `flint-setup` · `powerd` (lid, suspend) · `loginctl` · `timesync` (SNTP) · `xdg-open` · `gzip` |
 | **Crypto** | SHA-2, HMAC, PBKDF2, AES-GCM (AES-NI), X25519, Ed25519, HKDF, TLS 1.3, all in pure Rust |
 | **C library** | `flint-libc`: start-up, malloc, files, threads, signals, processes, sockets, DNS, math, unwinder |
 | **glibc programs** | `flint-glibc`: a dynamic loader and `libc.so.6` in one, on flint-libc, so binaries built for glibc (Firefox, Java, Minecraft) run |

@@ -237,6 +237,30 @@ fn login_argv0(shell: &str) -> String {
     format!("-{base}")
 }
 
+/// `/run/user/UID`, the user's own directory for sockets (Wayland, PipeWire, D-Bus), as
+/// XDG_RUNTIME_DIR: owned by the user, mode 0700, on the /run tmpfs so it is empty after a
+/// reboot. Made while still root. None if it cannot be made safely.
+fn make_runtime_dir(user: &User) -> Option<String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = format!("/run/user/{}", user.uid);
+    let _ = fs::create_dir_all("/run/user");
+    let _ = fs::set_permissions("/run/user", fs::Permissions::from_mode(0o755));
+    match fs::create_dir(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(_) => return None,
+    }
+    // Never follow a symlink someone planted, and only hand over a real directory.
+    let meta = fs::symlink_metadata(&dir).ok()?;
+    if !meta.is_dir() {
+        return None;
+    }
+    std::os::unix::fs::lchown(&dir, Some(user.uid), Some(user.gid)).ok()?;
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).ok()?;
+    let meta = fs::symlink_metadata(&dir).ok()?;
+    (meta.is_dir() && meta.uid() == user.uid && meta.mode() & 0o777 == 0o700).then_some(dir)
+}
+
 fn start_session(user: &User) -> ! {
     let groups_text = fs::read_to_string("/etc/group").unwrap_or_default();
     let groups = parse_group(&groups_text);
@@ -251,6 +275,8 @@ fn start_session(user: &User) -> ! {
             libc::fchmod(0, 0o620);
         }
     }
+
+    let runtime_dir = make_runtime_dir(user);
 
     // Drop privileges: supplementary groups, then gid, then uid (order matters).
     // SAFETY: setgroups reads `gids.len()` entries from a valid slice.
@@ -270,7 +296,10 @@ fn start_session(user: &User) -> ! {
     }
 
     let term = std::env::var("TERM").ok();
-    let env = session_env(user, term);
+    let mut env = session_env(user, term);
+    if let Some(d) = runtime_dir {
+        env.push(("XDG_RUNTIME_DIR", d));
+    }
 
     if std::env::set_current_dir(&user.home).is_err() {
         println!("No directory {}, logging in with HOME=/", user.home);

@@ -1,0 +1,15 @@
+[package]
+name = "flint-chkpwd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Checks the calling user's own password, for screen lockers. Installed setuid root."
+
+[dependencies]
+flint-core.workspace = true
+flint-auth = { path = "../flint-auth" }
+libc.workspace = true
+
+[[bin]]
+name = "flint-chkpwd"
+path = "src/main.rs"

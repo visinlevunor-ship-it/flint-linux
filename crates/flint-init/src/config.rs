@@ -108,6 +108,34 @@ pub fn load_services(dir: &Path) -> Result<Option<Vec<Service>>, String> {
         .transpose()
 }
 
+/// Services that packages add: every `services.d/*.conf` file, in name order, in the
+/// format of the services file. A file that is broken, or that reuses a name already taken
+/// (by the services file or an earlier drop-in), is left out whole and reported, so one bad
+/// package cannot stop the others or the system's own services.
+pub fn load_dropins(dir: &Path, taken: &[Service]) -> (Vec<Service>, Vec<String>) {
+    let d = dir.join("services.d");
+    let mut files: Vec<_> = match fs::read_dir(&d) {
+        Ok(rd) => rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "conf")).collect(),
+        Err(_) => return (Vec::new(), Vec::new()),
+    };
+    files.sort();
+    let (mut out, mut errors): (Vec<Service>, Vec<String>) = (Vec::new(), Vec::new());
+    for f in files {
+        let parsed = fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| parse_services(&t).map_err(|e| e.to_string()));
+        match parsed {
+            Ok(list) => {
+                if let Some(dup) = list.iter().find(|s| taken.iter().chain(out.iter()).any(|t| t.name == s.name)) {
+                    errors.push(format!("{}: service name '{}' is already used; file skipped", f.display(), dup.name));
+                } else {
+                    out.extend(list);
+                }
+            }
+            Err(e) => errors.push(format!("{}: {e}; file skipped", f.display())),
+        }
+    }
+    (out, errors)
+}
+
 /// `Ok(None)` means the file does not exist.
 pub fn load_tasks(dir: &Path) -> Result<Option<Vec<Vec<String>>>, String> {
     let path = dir.join("boot");
@@ -133,6 +161,25 @@ pub fn default_services() -> Vec<Service> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropins_add_services_and_skip_bad_files() {
+        let dir = std::env::temp_dir().join(format!("flint-dropins-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("services.d")).unwrap();
+        fs::write(dir.join("services.d/10-seatd.conf"), "seatd respawn - /usr/bin/seatd -g video\n").unwrap();
+        fs::write(dir.join("services.d/20-dup.conf"), "netd respawn - /bin/x\n").unwrap();
+        fs::write(dir.join("services.d/30-bad.conf"), "x sometimes - /bin/x\n").unwrap();
+        fs::write(dir.join("services.d/40-other.txt"), "y respawn - /bin/y\n").unwrap();
+        let base = parse_services("netd respawn - /sbin/netd\n").unwrap();
+        let (added, errors) = load_dropins(&dir, &base);
+        assert_eq!(added.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["seatd"]);
+        assert_eq!(added[0].argv, vec!["/usr/bin/seatd", "-g", "video"]);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        let (none, no_errors) = load_dropins(&dir.join("missing"), &base);
+        assert!(none.is_empty() && no_errors.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn parses_services_with_comments_and_blanks() {
