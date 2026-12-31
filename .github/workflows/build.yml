@@ -51,7 +51,7 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends llvm ovmf qemu-system-x86 xorriso zstd
+          sudo apt-get install -y --no-install-recommends hostapd llvm ovmf qemu-system-x86 xorriso zstd
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal \
               --component rust-src --target x86_64-unknown-linux-musl,x86_64-unknown-uefi
       - name: Build
@@ -71,6 +71,9 @@ jobs:
         run: sudo chmod 666 /dev/kvm
       - name: Test a session over the serial console
         run: KERNEL=$(ls build/linux/kernel/boot/vmlinuz-*) ACCEL=-enable-kvm tests/qemu/session.py
+      - name: Join WPA2 and WPA3 networks
+        if: ${{ !cancelled() }}
+        run: ACCEL=-enable-kvm tests/qemu/wifi.py
       - name: Boot the live image
         if: ${{ !cancelled() }}
         run: ACCEL=-enable-kvm tests/qemu/liveboot.py target/flint-live.img target/img.ppm

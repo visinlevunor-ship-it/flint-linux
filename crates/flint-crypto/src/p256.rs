@@ -81,6 +81,10 @@ impl Modulus {
         r
     }
 
+    pub fn value(&self) -> [u64; 4] {
+        self.m
+    }
+
     /// Subtract m once if `carry`:a is not below it.
     const fn reduce(&self, a: [u64; 4], carry: u64) -> [u64; 4] {
         let (d, borrow) = sub(a, self.m);
@@ -183,6 +187,12 @@ pub fn to_be(a: [u64; 4]) -> [u8; 32] {
 /// Is a < m? (The usual check on a number that came from outside.)
 pub fn below(a: [u64; 4], m: &Modulus) -> bool {
     sub(a, m.m).1 == 1
+}
+
+/// (a mod (order - 1)) + 1, for any 256-bit a.
+pub fn mod_less_one(a: [u64; 4]) -> [u64; 4] {
+    let (d, borrow) = sub(a, sub(N.m, [1, 0, 0, 0]).0);
+    add(pick(borrow, a, d), [1, 0, 0, 0]).0
 }
 
 fn zero(a: [u64; 4]) -> u64 {

@@ -1,4 +1,4 @@
-//! Networking for Flint: `netd` (DHCP on wired interfaces, Wi-Fi with WPA2-Personal),
+//! Networking for Flint: `netd` (DHCP on wired interfaces, Wi-Fi with WPA2 and WPA3),
 //! `net` (status and Wi-Fi commands) and `ping`. Everything here is Flint's own: netlink,
 //! DHCP, DNS, the 802.11 handshake and its cryptography.
 
@@ -13,6 +13,7 @@ pub mod nl80211;
 pub mod packet;
 pub mod ping;
 pub mod rtnl;
+pub mod sae;
 pub mod timesync;
 pub mod wifi;
 

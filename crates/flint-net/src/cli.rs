@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 
 use crate::crypto::{hex, wpa_psk};
 use crate::netd::{read_status, PID_FILE, RUN_DIR};
-use crate::nl80211::{Nl80211, Security};
+use crate::nl80211::{self, Nl80211, Security};
 use crate::rtnl::{self, Rtnl};
-use crate::wifi::{self, load_networks, save_networks, ssid_text, Saved, WANT};
+use crate::wifi::{self, load_networks, save_networks, ssid_text, Saved, Secret, WANT};
 
 const USAGE: &str = "usage: net                           show interfaces, addresses and Wi-Fi
        net wifi scan                 list Wi-Fi networks in range
@@ -101,7 +101,10 @@ fn status() -> io::Result<()> {
 fn wireless_link() -> io::Result<rtnl::Link> {
     let mut rt = Rtnl::open()?;
     let links = rt.links()?;
-    links.into_iter().find(|l| l.is_wireless()).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no Wi-Fi interface (no Wi-Fi card, or its driver or firmware is missing: see dmesg)"))
+    // A client interface rather than one that is an access point itself.
+    let client = |l: &rtnl::Link| Nl80211::open().and_then(|mut n| n.iftype(l.index)).is_ok_and(|t| t == nl80211::IFTYPE_STATION);
+    let wireless: Vec<rtnl::Link> = links.into_iter().filter(|l| l.is_wireless()).collect();
+    wireless.iter().find(|l| client(l)).or(wireless.first()).cloned().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no Wi-Fi interface (no Wi-Fi card, or its driver or firmware is missing: see dmesg)"))
 }
 
 fn scan() -> io::Result<()> {
@@ -187,6 +190,24 @@ fn signal_netd() -> io::Result<()> {
     Ok(())
 }
 
+/// What to save for a password: the key WPA2 uses, and the password itself, which WPA3 needs
+/// (the network may move to WPA3 later).
+fn password_secret(pass: &str, ssid: &[u8], security: Security) -> io::Result<Secret> {
+    let bad = |m: &str| Err(io::Error::new(io::ErrorKind::InvalidInput, m));
+    let wpa3 = security == Security::Wpa3;
+    if !wpa3 && pass.len() == 64 && pass.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(Secret::Password { psk: crate::crypto::unhex(pass).and_then(|k| k.try_into().ok()), password: None });
+    }
+    let fits_wpa2 = (8..=63).contains(&pass.len());
+    if pass.is_empty() || pass.len() > 128 {
+        return bad("the password is missing or too long");
+    }
+    if !fits_wpa2 && !wpa3 {
+        return bad("a WPA2 password is 8 to 63 characters");
+    }
+    Ok(Secret::Password { psk: fits_wpa2.then(|| wpa_psk(pass.as_bytes(), ssid)), password: Some(pass.as_bytes().to_vec()) })
+}
+
 fn connect(name: &str, pass: Option<&str>) -> io::Result<()> {
     // SAFETY: plain query.
     if unsafe { libc::geteuid() } != 0 {
@@ -207,23 +228,14 @@ fn connect(name: &str, pass: Option<&str>) -> io::Result<()> {
     let Some(bss) = found.iter().find(|b| b.ssid == ssid) else {
         return Err(io::Error::new(io::ErrorKind::NotFound, format!("no network called \"{name}\" in range (see: net wifi scan)")));
     };
-    let psk = match bss.security {
-        Security::Open => None,
-        Security::Wpa2 => {
-            let saved = load_networks().into_iter().find(|s| s.ssid == ssid).and_then(|s| s.psk);
-            let pass = match (pass, saved) {
-                (Some(p), _) => p.to_string(),
-                (None, Some(_)) => String::new(),
-                (None, None) => read_password(&format!("Password for {name}: "))?,
-            };
-            if pass.is_empty() {
-                saved
-            } else if pass.len() == 64 && pass.bytes().all(|b| b.is_ascii_hexdigit()) {
-                crate::crypto::unhex(&pass).and_then(|k| k.try_into().ok())
-            } else if !(8..=63).contains(&pass.len()) {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "a WPA2 password is 8 to 63 characters"));
-            } else {
-                Some(wpa_psk(pass.as_bytes(), &ssid))
+    let secret = match bss.security {
+        Security::Open => Secret::Open,
+        Security::Wpa2 | Security::Wpa2Pmf | Security::Wpa3 => {
+            let saved = load_networks().into_iter().find(|s| s.ssid == ssid).map(|s| s.secret).filter(|s| s.fits(bss));
+            match (pass, saved) {
+                (None, Some(s)) => s,
+                (None, None) => password_secret(&read_password(&format!("Password for {name}: "))?, &ssid, bss.security)?,
+                (Some(p), _) => password_secret(p, &ssid, bss.security)?,
             }
         }
         other => return Err(io::Error::new(io::ErrorKind::Unsupported, format!("\"{name}\" uses {}", other.name()))),
@@ -231,7 +243,7 @@ fn connect(name: &str, pass: Option<&str>) -> io::Result<()> {
     let mut list = load_networks();
     let previous = list.clone();
     list.retain(|s| s.ssid != ssid);
-    list.push(Saved { ssid: ssid.clone(), psk });
+    list.push(Saved { ssid: ssid.clone(), secret });
     let durable = save_networks(&list)?;
     fs::create_dir_all(RUN_DIR)?;
     let request = format!("{}-{}", std::process::id(), Instant::now().elapsed().as_nanos() ^ u128::from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0)));
@@ -281,7 +293,7 @@ fn list() -> io::Result<()> {
         println!("No saved networks. Add one with: net wifi connect NAME");
     }
     for n in l {
-        println!("{}  ({})", ssid_text(&n.ssid), if n.psk.is_some() { "WPA2" } else { "open" });
+        println!("{}  ({})", ssid_text(&n.ssid), if n.secret == Secret::Open { "open" } else { "password" });
     }
     Ok(())
 }
