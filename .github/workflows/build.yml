@@ -51,7 +51,7 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends llvm ovmf qemu-system-x86 xorriso zstd
+          sudo apt-get install -y --no-install-recommends dosfstools llvm ovmf parted qemu-system-x86 xorriso zip zstd
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal \
               --component rust-src --target x86_64-unknown-linux-musl,x86_64-unknown-uefi
       - name: Build
@@ -67,6 +67,7 @@ jobs:
         run: |
           image/build-initramfs.sh
           image/build-disk.sh --live
+          image/build-disk.sh --persistent
       - name: Allow KVM
         run: sudo chmod 666 /dev/kvm
       - name: Test a session over the serial console
@@ -77,6 +78,26 @@ jobs:
       - name: Boot the live ISO
         if: ${{ !cancelled() }}
         run: ACCEL=-enable-kvm tests/qemu/liveboot.py target/flint-live.iso target/iso.ppm
+      - name: Boot the persistent image from a USB stick, twice
+        if: ${{ !cancelled() }}
+        run: |
+          cp --sparse=always target/flint-persistent.img /tmp/stick.img
+          for mark in write found; do
+            ACCEL=-enable-kvm tests/qemu/liveboot.py /tmp/stick.img target/usb.ppm --usb --keep --entry 4 --mark $mark
+          done
+          rm /tmp/stick.img
+      - name: Live ISO on Ventoy
+        if: ${{ !cancelled() }}
+        run: ACCEL=-enable-kvm tests/qemu/ventoy.sh target/flint-live.iso gone target/ventoy-live-iso.ppm
+      - name: Live img on Ventoy
+        if: ${{ !cancelled() }}
+        run: ACCEL=-enable-kvm tests/qemu/ventoy.sh target/flint-live.img gone target/ventoy-live-img.ppm
+      - name: Persistent ISO on Ventoy
+        if: ${{ !cancelled() }}
+        run: ACCEL=-enable-kvm tests/qemu/ventoy.sh target/flint-persistent.iso found target/ventoy-persistent-iso.ppm
+      - name: Persistent img on Ventoy
+        if: ${{ !cancelled() }}
+        run: ACCEL=-enable-kvm tests/qemu/ventoy.sh target/flint-persistent.img found target/ventoy-persistent-img.ppm
       - name: Keep pictures of a failed boot
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -88,9 +109,13 @@ jobs:
         run: |
           v=$(cat VERSION)
           mkdir dist
-          gzip -9 -c target/flint-live.img > "dist/flint-$v-live.img.gz"
-          gzip -9 -c target/flint-live.iso > "dist/flint-$v-live.iso.gz"
-          cd dist && sha256sum -- *.gz > SHA256SUMS
+          for kind in live persistent; do
+            for ext in img iso; do mv "target/flint-$kind.$ext" "dist/flint-$v-$kind.$ext"; done
+          done
+          cd dist
+          # Mostly empty room, and over GitHub's 2 GB limit: zipped, which every system opens.
+          for f in *-persistent.*; do zip -q -m "$f.zip" "$f"; done
+          sha256sum -- * > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: images

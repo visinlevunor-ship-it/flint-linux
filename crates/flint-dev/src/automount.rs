@@ -123,7 +123,8 @@ pub fn mount(dev: &str) -> Result<Option<String>, String> {
     if dev == disk && has_partitions(&disk) {
         return Ok(None); // the partitions get their own events
     }
-    if !persist::removable(&disk) || boot_disk().as_deref() == Some(disk.as_str()) {
+    let ours = |d: Option<String>| d.as_deref() == Some(disk.as_str());
+    if !persist::removable(&disk) || ours(boot_disk()) || ours(crate::ventoy::stick()) {
         return Ok(None);
     }
     let node = format!("/dev/{dev}");

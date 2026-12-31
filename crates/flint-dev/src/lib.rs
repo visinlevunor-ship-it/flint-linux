@@ -10,6 +10,7 @@ pub mod loader;
 pub mod pattern;
 pub mod persist;
 pub mod uevent;
+pub mod ventoy;
 
 use std::fs;
 use std::path::Path;

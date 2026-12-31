@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boot a finished live image through UEFI in QEMU, exactly as it is released.
+"""Boot a finished image through UEFI in QEMU, exactly as it is released.
 
 Picks the "also on serial port" entry in Flint's boot menu, logs in on the screen's console
 with a (virtual) keyboard, and has the shell report back over the serial port. That covers
@@ -7,12 +7,27 @@ flint-boot, the kernel, init, login, the boot partition, and a network driver lo
 
   tests/qemu/liveboot.py target/flint-live.img [SCREENSHOT.ppm]    (the picture is for failures)
 
+  --entry N       the boot menu entry with the serial port (default 3, the live menu's)
+  --usb           attach the image as a USB stick
+  --keep          let Flint write to the image file (otherwise changes are thrown away)
+  --mark write    leave a file in /root; "found" or "gone": check for it on a later boot
+  --ventoy        the image is a Ventoy stick: check that Flint opened its own image on it
+
 Environment: OVMF_CODE, OVMF_VARS (UEFI firmware), QEMU, ACCEL (e.g. -enable-kvm),
 SLOW (timeout multiplier, default 1).
 """
-import os, re, shutil, socket, subprocess, sys, tempfile, time
+import argparse, os, re, shutil, socket, subprocess, sys, tempfile, time
 
-IMAGE = sys.argv[1] if len(sys.argv) > 1 else sys.exit("usage: liveboot.py IMAGE")
+ap = argparse.ArgumentParser()
+ap.add_argument("image")
+ap.add_argument("picture", nargs="?")
+ap.add_argument("--entry", default="3")
+ap.add_argument("--usb", action="store_true")
+ap.add_argument("--keep", action="store_true")
+ap.add_argument("--ventoy", action="store_true")
+ap.add_argument("--mark", choices=["write", "found", "gone"])
+opt = ap.parse_args()
+IMAGE = opt.image
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 VERSION = open(os.path.join(ROOT, "VERSION")).read().strip()
 CODE = os.environ.get("OVMF_CODE", "/usr/share/OVMF/OVMF_CODE_4M.fd")
@@ -29,7 +44,8 @@ p = subprocess.Popen(
      "-no-reboot", "-serial", f"file:{log}", "-monitor", f"unix:{mon},server,nowait",
      "-drive", f"if=pflash,format=raw,readonly=on,file={CODE}",
      "-drive", f"if=pflash,format=raw,file={work}/vars.fd",
-     "-drive", f"file={IMAGE},format=raw,snapshot=on",
+     "-drive", f"file={IMAGE},format=raw,if=none,id=image,snapshot={'off' if opt.keep else 'on'}",
+     *(["-device", "qemu-xhci", "-device", "usb-storage,drive=image,removable=on"] if opt.usb else ["-device", "ide-hd,drive=image"]),
      "-nic", "user,model=e1000e"] + os.environ.get("ACCEL", "").split())
 
 
@@ -77,8 +93,8 @@ def report(command, pattern, timeout):
 
 
 try:
-    expect(r"Up/Down to choose", 60)
-    monitor("sendkey 3")  # the menu entry with the serial port
+    expect(r"Up/Down to choose", 90)
+    monitor(f"sendkey {opt.entry}")  # the menu entry with the serial port
     expect(rf"Flint Linux {re.escape(VERSION)}", 90)
     print("ok   flint-boot, kernel and init start", flush=True)
     time.sleep(15 * SLOW)  # drivers load, then login starts on tty1
@@ -90,13 +106,26 @@ try:
     print("ok   the boot partition is mounted", flush=True)
     report("cat /proc/net/route", r"\n(eth|en)\w*\s+00000000\s", 40)
     print("ok   network driver loaded, DHCP gave a default route", flush=True)
+    if opt.ventoy:
+        report("cat /run/flint/ventoy", r"\nloop\d+ sd\w+", 24)
+        print("ok   Flint opened its image on the Ventoy stick", flush=True)
+    if opt.mark == "write":
+        report("echo kept > /root/mark; echo mark-$?-end", r"mark-0-end", 24)
+        print("ok   left a file", flush=True)
+    elif opt.mark:
+        report("echo mark-$(cat /root/mark)-end", r"mark-kept-end" if opt.mark == "found" else r"mark--end", 24)
+        print(f"ok   the file from the last boot is {opt.mark}", flush=True)
     type_keys("poweroff\n")
     p.wait(60 * SLOW)
-    print("ok   poweroff\n\nLIVE IMAGE BOOTS")
+    print("ok   poweroff\n\nIMAGE BOOTS")
 except (AssertionError, subprocess.TimeoutExpired) as e:
     print(f"\nFAILED: {e}\n---- end of serial log ----\n" + "\n".join(serial().splitlines()[-60:]))
-    if p.poll() is None and len(sys.argv) > 2:
-        monitor(f"screendump {os.path.abspath(sys.argv[2])}")
+    if os.environ.get("GITHUB_ACTIONS"):  # shown on the run's page
+        tail = "\n".join([str(e)] + serial().splitlines()[-14:])
+        tail = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", tail)
+        print(f"::error title={os.path.basename(IMAGE)}::" + tail.replace("%", "%25").replace("\n", "%0A"))
+    if p.poll() is None and opt.picture:
+        monitor(f"screendump {os.path.abspath(opt.picture)}")
         time.sleep(1)
     p.kill()
     sys.exit(1)

@@ -100,8 +100,12 @@ fn sector_size(disk: &str) -> u64 {
     fs::read_to_string(format!("/sys/class/block/{disk}/queue/logical_block_size")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(512)
 }
 
-fn find(esp: Option<&str>) -> Option<String> {
+/// `only`: look on this disk alone.
+fn find(esp: Option<&str>, only: Option<&str>) -> Option<String> {
     for p in partitions() {
+        if only.is_some_and(|d| d != p.disk) {
+            continue;
+        }
         match esp {
             Some(want) => {
                 let Ok(mut d) = fs::File::open(format!("/dev/{}", p.disk)) else { continue };
@@ -147,11 +151,29 @@ pub fn mountboot(args: Vec<String>) -> i32 {
     let esp = esp_from_cmdline(&cmdline);
     // A USB stick can show up a few seconds after its driver loads.
     let deadline = Instant::now() + Duration::from_secs(wait);
+    let from_ventoy = crate::ventoy::started_from();
+    let mut problem = None;
     let dev = loop {
-        if let Some(d) = find(esp.as_deref()) {
+        // Inside an image on a Ventoy stick, only that image counts. The firmware may have
+        // shown it as a CD, without partition GUIDs, so the label is good enough there.
+        let found = if from_ventoy {
+            match crate::ventoy::attach() {
+                Ok(disk) => find(esp.as_deref(), Some(&disk)).or_else(|| find(None, Some(&disk))),
+                Err(e) => {
+                    problem = Some(e);
+                    None
+                }
+            }
+        } else {
+            find(esp.as_deref(), None)
+        };
+        if let Some(d) = found {
             break d;
         }
         if Instant::now() >= deadline {
+            if let Some(e) = problem {
+                eprintln!("mountboot: cannot open Flint's image on the Ventoy stick: {e}");
+            }
             match &esp {
                 Some(g) => eprintln!("mountboot: the boot partition {g} did not show up; settings will not be saved"),
                 None => eprintln!("mountboot: no partition labelled FLINT found; settings will not be saved"),

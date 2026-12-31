@@ -16,6 +16,7 @@ mod config;
 mod efi;
 #[cfg(not(test))]
 mod uefi_main;
+mod ventoy;
 
 #[cfg(test)]
 fn main() {}

@@ -5,6 +5,7 @@ use core::fmt::{self, Write};
 use core::ptr;
 
 use crate::config::{self, Config, Entry};
+use crate::ventoy;
 use crate::efi::*;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -461,6 +462,26 @@ fn reboot_to_setup() -> ! {
     (rt().reset_system)(RESET_COLD, SUCCESS, 0, ptr::null())
 }
 
+/// When Ventoy started us: an initramfs piece that tells Flint where its image file is.
+fn ventoy_map() -> Option<(Pages, usize)> {
+    let mut name = [0u16; 32];
+    ucs2("VentoyOsParam", &mut name).ok()?;
+    let mut param = [0u8; ventoy::PARAM_SIZE];
+    let mut size = param.len();
+    let mut attrs = 0u32;
+    let s = (rt().get_variable)(name.as_ptr(), &VENTOY_GUID, &mut attrs, &mut size, param.as_mut_ptr().cast());
+    if s != SUCCESS || size != param.len() {
+        return None;
+    }
+    let (addr, len) = ventoy::location(&param)?;
+    // SAFETY: Ventoy keeps this many bytes there, in memory it allocated for the purpose; the
+    // address comes from a block with the right ID and checksum.
+    let list = unsafe { core::slice::from_raw_parts(addr as *const u8, len) };
+    let mut pages = Pages::new(ventoy::archive_size(len)).ok()?;
+    let n = ventoy::archive(&param, list, pages.slice())?;
+    Some((pages, n))
+}
+
 // ---------------------------------------------------------------------------------------
 // Booting an entry
 
@@ -497,6 +518,7 @@ fn boot(image: Handle, device: Handle, vol: &Volume, e: &Entry, esp: Option<&[u8
     attr(ATTR_NORMAL);
 
     // Initramfs images, one after another. Each cpio archive must start 4-byte aligned.
+    let from_ventoy = ventoy_map();
     let mut total = 0usize;
     for path in e.initrds() {
         let f = match vol.open_file(path) {
@@ -509,6 +531,9 @@ fn boot(image: Handle, device: Handle, vol: &Volume, e: &Entry, esp: Option<&[u8
             Ok(sz) => total = (total + sz + 3) & !3,
             Err(s) => return fail("cannot read", path, s),
         }
+    }
+    if let Some((_, n)) = &from_ventoy {
+        total += n;
     }
     let initrd = if total > 0 {
         let mut pages = match Pages::new(total) {
@@ -533,6 +558,10 @@ fn boot(image: Handle, device: Handle, vol: &Volume, e: &Entry, esp: Option<&[u8
                 }
                 Err(s) => return fail("cannot read", path, s),
             }
+        }
+        if let Some((map, n)) = &from_ventoy {
+            pages.slice()[at..at + n].copy_from_slice(&map.bytes()[..*n]);
+            say!("Started from Ventoy\n");
         }
         Some(pages)
     } else {

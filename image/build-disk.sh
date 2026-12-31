@@ -10,6 +10,12 @@
 # a hybrid ISO (OUTPUT with .iso instead of .img) is made when xorriso is installed: write
 # it to a USB stick or attach it to a VM as a disk.
 #
+#   image/build-disk.sh --persistent [OUTPUT]     (default target/flint-persistent.img)
+#
+# Like the normal image, with SPACE MiB of empty room at the end, and an ISO of the same. From
+# a Ventoy stick, Flint keeps your files in that room, inside the image file; written to a
+# stick of its own it uses the rest of the stick, as always.
+#
 # Then write it to a USB stick (this erases the stick):
 #   FreeBSD:  dd if=target/flint.img of=/dev/da0 bs=1m conv=sync
 #   Linux:    dd if=target/flint.img of=/dev/sdX bs=1M conv=fsync
@@ -24,6 +30,7 @@
 #   DRIVERS   driver selection   (default image/drivers.conf)
 #   SIZE      image size in MiB  (default 512; the free space holds saved settings; a live
 #             image is sized to fit its files)
+#   SPACE     room for your files in a persistent image, in MiB (default 2048)
 #   BOOTCFG_LIVE  boot menu of the live image (default image/boot-live.cfg)
 #   HOSTBIN   flint-mkimage for this machine                         (default target/release)
 #
@@ -32,13 +39,16 @@ set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 LIVE=${LIVE:-0}
-if [ "${1:-}" = "--live" ]; then
-    LIVE=1
-    shift
-fi
+PERSISTENT=0
+case "${1:-}" in
+    --live) LIVE=1; shift ;;
+    --persistent) PERSISTENT=1; LIVE=0; shift ;;
+esac
 case $LIVE in 0|1) ;; *) echo "LIVE must be 0 or 1" >&2; exit 2 ;; esac
 if [ "$LIVE" = 1 ]; then
     OUT=${1:-$ROOT/target/flint-live.img}
+elif [ "$PERSISTENT" = 1 ]; then
+    OUT=${1:-$ROOT/target/flint-persistent.img}
 else
     OUT=${1:-$ROOT/target/flint.img}
 fi
@@ -48,6 +58,7 @@ BOOTEFI=${BOOTEFI:-$ROOT/boot/target/x86_64-unknown-uefi/release/flint-boot.efi}
 BOOTCFG=${BOOTCFG:-$ROOT/image/boot.cfg}
 DRIVERS=${DRIVERS:-$ROOT/image/drivers.conf}
 SIZE=${SIZE:-}
+SPACE=${SPACE:-2048}
 BOOTCFG_LIVE=${BOOTCFG_LIVE:-$ROOT/image/boot-live.cfg}
 HOSTBIN=${HOSTBIN:-$ROOT/target/release}
 MKIMAGE="$HOSTBIN/flint-mkimage"
@@ -96,7 +107,12 @@ if [ -z "$SIZE" ]; then
 fi
 mkdir -p "$(dirname "$OUT")"
 "$MKIMAGE" disk "$OUT" "$SIZE" "$STAGE"
-[ "$LIVE" = 1 ] || exit 0
+# Room at the end, without a partition: the first boot makes one there. The backup partition
+# table is then not at the end of the file, which is normal for an image on a bigger disk.
+grow() {
+    [ "$PERSISTENT" = 0 ] || dd if=/dev/null of="$1" bs=1048576 seek="$(($(wc -c < "$1") / 1048576 + 1 + SPACE))" 2>/dev/null
+}
+[ "$LIVE$PERSISTENT" != 00 ] || exit 0
 
 # The hybrid ISO: an ISO 9660 file system for optical drives and VMs, and the EFI
 # partition of the image appended as a GPT partition, which is what UEFI boots, from a USB
@@ -104,6 +120,7 @@ mkdir -p "$(dirname "$OUT")"
 ISO=${OUT%.img}.iso
 [ "$ISO" != "$OUT" ] || ISO=$OUT.iso
 if ! command -v xorriso >/dev/null 2>&1; then
+    grow "$OUT"
     echo "xorriso is not installed: made $OUT only, no $ISO" >&2
     exit 0
 fi
@@ -111,17 +128,28 @@ fi
 # aligns it to 1 MiB below the backup partition table).
 dd if="$OUT" of="$STAGE.esp" bs=1048576 skip=1 count=$((SIZE - 2)) 2>/dev/null
 mkdir -p "$STAGE.iso"
-cat > "$STAGE.iso/README.TXT" <<'README'
-Flint Linux Live. Boot this with UEFI from a USB stick (write the whole .iso to it) or
-attach it to a virtual machine as a disk. Nothing is saved: everything you change is gone
-after a reboot.
+if [ "$LIVE" = 1 ]; then
+    KIND=FLINT_LIVE
+    KEEPS="Nothing is saved: everything you change is gone
+after a reboot."
+else
+    KIND=FLINT
+    KEEPS="Your files and settings are kept."
+fi
+cat > "$STAGE.iso/README.TXT" <<README
+Flint Linux. Copy the .iso to a Ventoy stick, write all of it to a USB stick, or attach it to
+a virtual machine as a disk, and boot with UEFI. $KEEPS
 README
+# Tells Ventoy that Flint finds its image by itself (crates/flint-dev/src/ventoy.rs).
+echo "Flint Linux" > "$STAGE.iso/ventoy.dat"
 rm -f "$ISO"
 xorriso -as mkisofs -iso-level 3 -full-iso9660-filenames -joliet -rational-rock \
-    -volid FLINT_LIVE \
+    -volid "$KIND" \
     -append_partition 2 C12A7328-F81F-11D2-BA4B-00A0C93EC93B "$STAGE.esp" \
     -appended_part_as_gpt \
     -e --interval:appended_partition_2:all:: -no-emul-boot \
     -output "$ISO" "$STAGE.iso"
 rm -rf "$STAGE.esp" "$STAGE.iso"
-echo "$ISO: hybrid ISO (UEFI, from a USB stick or a VM disk)"
+grow "$OUT"
+grow "$ISO"
+echo "$ISO: hybrid ISO (UEFI, from Ventoy, a USB stick or a VM disk)"

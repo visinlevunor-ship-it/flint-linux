@@ -8,7 +8,9 @@
 //!
 //! On a USB stick written from the disk image there is no data partition at first: the
 //! first boot creates one in the free space after the boot partition and formats it. That
-//! only happens on removable or USB disks; an internal disk gets one from the installer.
+//! only happens on removable or USB disks; an internal disk gets one from the installer. In
+//! an image file on a Ventoy stick, the free space is what the file has beyond the boot
+//! partition.
 //! A live session (`flint.live=1`, or the older `flint.persist=0`, on the kernel command
 //! line) skips all of this: no data partition is looked for or made, and nothing is saved.
 
@@ -231,7 +233,7 @@ pub fn setup() -> Result<Option<String>, String> {
             }
             name
         }
-        None if removable(&disk) => create_data(&d, &mut t)?,
+        None if removable(&disk) || crate::ventoy::is_image(&disk) => create_data(&d, &mut t)?,
         None => return Ok(None),
     };
 

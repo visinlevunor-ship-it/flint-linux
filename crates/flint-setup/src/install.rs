@@ -37,6 +37,10 @@ fn disks() -> Vec<Disk> {
         if ["loop", "ram", "zram", "sr", "dm-", "md", "fd", "nbd"].iter().any(|p| name.starts_with(p)) {
             continue;
         }
+        // The Ventoy stick with the image Flint is running from.
+        if flint_dev::ventoy::stick().as_deref() == Some(name.as_str()) {
+            continue;
+        }
         let bytes = fs::read_to_string(format!("/sys/block/{name}/size")).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0) * 512;
         if bytes == 0 {
             continue;
