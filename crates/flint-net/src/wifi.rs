@@ -592,7 +592,9 @@ pub fn manage(link: &Link, stop: &AtomicBool) {
                 more.push(("error", e));
                 set_status(link, "failed", Some(&bss.ssid), &more);
                 failures.push((bss.ssid.clone(), Instant::now()));
-                if want.as_deref() == Some(&bss.ssid[..]) {
+                // Only this request is answered: a newer one, made while this attempt ran, stays.
+                let answered = |(ssid, id): (Vec<u8>, String)| ssid == bss.ssid && request.first().is_some_and(|r| r.1 == id);
+                if wanted_request().is_some_and(answered) {
                     let _ = fs::remove_file(WANT);
                 }
                 if !request.is_empty() {
