@@ -9,6 +9,7 @@
 #include <spawn.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 static void hex(const void *p, int n) { const unsigned char *b = p; while (n--) printf("%02x", *b++); puts(""); }

@@ -4,6 +4,7 @@
 #include <fenv.h>
 #include <float.h>
 #include <math.h>
+#include <stddef.h>
 static void hex(const void *p, int n) { const unsigned char *b = p; while (n--) printf("%02x", b[n]); }
 int main(void) {
     static const char *forms[] = {"%Lf", "%.0Lf", "%.30Lf", "%Le", "%.0Le", "%#.0Le", "%.40Le", "%Lg", "%.25Lg", "%#Lg", "%La", "%.0La", "%.3La", "%.20La", "%+30.10Lf|", "%-30.10Le|", "%030.5Lg|", "% LA", "%#.0La", "%LG", "%LF"};
