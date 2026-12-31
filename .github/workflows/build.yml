@@ -71,17 +71,17 @@ jobs:
     if: github.ref != 'refs/heads/ci/glibc'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    # Three machines, so that nobody waits for the slowest. The first one also packs the images.
+    # Four machines, so that nobody waits for the slowest. The first one also packs the images.
     strategy:
       fail-fast: false
       matrix:
-        part: [boot, ventoy, wifi]
+        part: [boot, ventoy, wifi, install]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends dosfstools hostapd llvm ovmf parted qemu-system-x86 xorriso zip zstd
+          sudo apt-get install -y --no-install-recommends dosfstools gdisk hostapd llvm mtools ovmf parted qemu-system-x86 xorriso zip zstd
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal \
               --component rust-src --target x86_64-unknown-linux-musl,x86_64-unknown-uefi
       # The kernel and firmware packages; fetch-kernel.sh checks their sums every time.
@@ -140,6 +140,22 @@ jobs:
       - name: Persistent img on Ventoy
         if: ${{ !cancelled() && matrix.part == 'ventoy' }}
         run: ACCEL=-enable-kvm tests/qemu/ventoy.sh target/flint-persistent.img found target/ventoy-persistent-img.ppm
+      - name: Install onto a disk, then start from it
+        if: ${{ !cancelled() && matrix.part == 'install' }}
+        # Two at a time. An image that keeps files is written to, so each test gets its own copy.
+        run: |
+          export ACCEL=-enable-kvm
+          bad=0
+          both() { wait $1 || bad=1; wait $2 || bad=1; }
+          tests/qemu/install.py target/flint-live.img whole --ask & a=$!
+          tests/qemu/install.py target/flint-live.iso beside --bus sata & b=$!
+          both $a $b
+          cp --sparse=always target/flint-persistent.img /tmp/p.img
+          cp --sparse=always target/flint-persistent.iso /tmp/p.iso
+          tests/qemu/install.py /tmp/p.img whole --persistent --bus sata & a=$!
+          tests/qemu/install.py /tmp/p.iso beside --persistent --ask & b=$!
+          both $a $b
+          exit $bad
       - name: Keep pictures of a failed boot
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
