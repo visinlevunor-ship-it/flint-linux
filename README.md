@@ -175,6 +175,11 @@ Not there yet:
 - [flint-packages](https://github.com/visinlevunor-ship-it/flint-packages): the package repository, and the recipes (ports) that build it
 - [Testing](docs/testing.md): unit, pty and QEMU tests
 
+## Contact
+
+Questions, bugs, or a report from real hardware: [flintlinux@gmail.com](mailto:flintlinux@gmail.com), or open an
+[issue](https://github.com/visinlevunor-ship-it/flint-linux/issues).
+
 ## Support
 
 If you like where Flint is going, you can back it on
