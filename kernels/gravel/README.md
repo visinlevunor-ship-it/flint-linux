@@ -4,7 +4,7 @@ Flint's own kernel. The recipe is short:
 
 1. the source of the newest stable Linux, as kernel.org publishes it, checked against its SHA-256
    (`version`),
-2. Flint's own patches (`patches/`; none so far),
+2. Flint's own patches (`patches/`; each says what it changes and what it costs),
 3. Flint's own settings: the kernel's defaults for a PC, the drivers `image/drivers.conf` asks for
    (`drivers.py` finds the setting for each) and `gravel.config`.
 
