@@ -22,12 +22,12 @@ manager, networking, TLS, installer) is Flint's own code.
 
 ## Why Flint
 
-- **Light.** About 160 MB after boot, as fastfetch counts it in QEMU, most of it the Linux kernel; Flint's
+- **Light.** About 150 MB after boot, as fastfetch counts it in QEMU, most of it the Linux kernel; Flint's
   own processes take under 4 MB. Real hardware with GPU and Wi-Fi drivers will use more. The
   base system is one static binary, `/bin/flint` (plus `su` and `passwd`).
 - **No musl, no glibc.** Flint's programs run on **flint-libc**, its own C library, written in
   Rust: from `_start` and the allocator to threads, DNS and the panic unwinder.
-- **Starts in about 1.5 seconds**, from the kernel to the login prompt (in QEMU).
+- **Starts in under a second**, from the kernel to the login prompt (in QEMU).
 - **Boots anywhere**, from Ventoy too. Its own UEFI bootloader, and drivers load automatically for whatever
   hardware it finds, including AMD and Intel graphics.
 - **Online by itself.** Wired networks work with no setup, and Wi-Fi works with WPA2,

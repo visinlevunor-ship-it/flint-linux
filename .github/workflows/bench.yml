@@ -1,0 +1,48 @@
+# Compares Flint's kernel with others, on one machine and with the same program.
+name: Compare kernels
+
+on:
+  push:
+    branches: [ci/bench]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Get the kernels
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends cpio qemu-system-x86 zstd
+          run=$(gh run list -w kernel.yml -b ci/gravel-patches -s success -L 1 --json databaseId -q '.[0].databaseId')
+          gh run download "$run" -n linux-gravel -D gravel
+          # Zen, as Arch Linux builds it, checked against Arch's own list
+          M=https://geo.mirror.pkgbuild.com/extra/os/x86_64
+          curl -fsSL -o extra.db $M/extra.db && mkdir db && tar -xf extra.db -C db
+          d=$(ls -d db/linux-zen-[0-9]*) && f=$(sed -n '/%FILENAME%/{n;p}' $d/desc) && s=$(sed -n '/%SHA256SUM%/{n;p}' $d/desc)
+          curl -fsSL -o zen.tar.zst "$M/$f" && echo "$s  zen.tar.zst" | sha256sum -c && mkdir zen && tar --zstd -xf zen.tar.zst -C zen --wildcards '*/vmlinuz'
+          # Ubuntu's, the one in Flint 1.2
+          eval "$(grep '^KVER=' image/fetch-kernel.sh)"
+          line=$(grep 'linux-image-unsigned' image/fetch-kernel.sh); set -- $line
+          curl -fsSL -o u.deb "https://launchpad.net/ubuntu/+archive/primary/+files/$(basename "$2")" && echo "$1  u.deb" | sha256sum -c && dpkg-deb -x u.deb ubuntu
+          mkdir k && cp gravel/boot/vmlinuz-* k/gravel && cp $(find zen -name vmlinuz) k/zen && sudo cp ubuntu/boot/vmlinuz-* k/ubuntu && sudo chmod a+r k/*
+          ls -l k
+      - name: Build the test
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          mkdir root && rustc --edition 2021 -O --target x86_64-unknown-linux-musl -o root/init tests/kernels/bench.rs
+          (cd root && mkdir dev && sudo mknod dev/console c 5 1 && find . | sudo cpio -o -H newc --quiet | gzip) > initrd
+          sudo chmod 666 /dev/kvm; nproc; lscpu | grep 'Model name'
+      - name: Compare
+        run: python3 tests/kernels/bench.py 9 initrd zen=k/zen gravel=k/gravel ubuntu=k/ubuntu
