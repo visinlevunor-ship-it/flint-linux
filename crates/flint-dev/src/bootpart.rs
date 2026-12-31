@@ -163,6 +163,12 @@ pub fn mountboot(args: Vec<String>) -> i32 {
         l.blacklist = crate::loader::read_blacklist(std::path::Path::new(crate::BLACKLIST));
         l
     });
+    // No device asks for these two, which join the pieces of the image file (they may also be built in).
+    if let (true, Some(l)) = (from_ventoy, &mut loader) {
+        for module in ["dm_mod", "loop"] {
+            let _ = l.load(module, "");
+        }
+    }
     let mut seen = std::collections::BTreeSet::new();
     let dev = loop {
         if let Some(l) = &mut loader {

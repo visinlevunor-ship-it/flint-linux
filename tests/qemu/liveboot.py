@@ -134,6 +134,8 @@ try:
     print("ok   IPv6 address and DNS server from the router", flush=True)
     report("ls /dev/snd", r"pcmC0D0p", 24)
     print("ok   sound card found", flush=True)
+    report("ls /dev/fuse /dev/net/tun /dev/loop-control", r"\n/dev/fuse\n/dev/loop-control\n/dev/net/tun\n", 40)
+    print("ok   devices that programs open by name", flush=True)
     type_keys("poweroff\n")
     p.wait(60 * SLOW)
     print("ok   poweroff\n\nIMAGE BOOTS")

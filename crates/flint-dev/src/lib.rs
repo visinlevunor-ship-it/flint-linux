@@ -238,6 +238,11 @@ pub fn devd(args: Vec<String>) -> i32 {
     l.blacklist = read_blacklist(Path::new(BLACKLIST));
     // Catch up with anything that appeared before the socket was open.
     coldplug(&mut l, Path::new("/sys/devices"), Duration::from_millis(500), Duration::from_secs(5));
+    // Programs open these devices by name (VPNs, file systems in programs, disk images, virtual
+    // keyboards), and no hardware asks for their drivers.
+    for module in ["fuse", "tun", "loop", "uinput"] {
+        let _ = l.load(module, "");
+    }
     let groups = fs::read_to_string(GROUPS).unwrap_or_default();
     access::apply_all(Path::new("/dev"), &groups);
     access::apply_backlights(Path::new(BACKLIGHTS), &groups);

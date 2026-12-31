@@ -193,8 +193,8 @@ jobs:
           curl -fsSL --retry 3 -o /tmp/kernel.sh https://raw.githubusercontent.com/visinlevunor-ship-it/flint-packages/main/ports/kernels/build.sh
           export FLINT=$PWD
           mkdir -p build/ubuntu && ln -s ../linux/debs build/ubuntu/debs
-          FLINT_KERNEL=ubuntu image/fetch-kernel.sh build/ubuntu
-          SRC=build/ubuntu/kernel sh /tmp/kernel.sh ubuntu /tmp/linux-ubuntu
+          FLINT_KERNEL=ubuntu image/fetch-kernel.sh "$PWD/build/ubuntu"
+          SRC=$PWD/build/ubuntu/kernel sh /tmp/kernel.sh ubuntu /tmp/linux-ubuntu
           for k in zen lts; do sh /tmp/kernel.sh $k /tmp/linux-$k || { echo "::warning::no $k kernel"; rm -rf /tmp/linux-$k; }; done
           for k in ubuntu zen lts; do [ ! -d /tmp/linux-$k ] || target/release/pkg build /tmp/linux-$k system; done
           for f in system/linux-*.fpk; do

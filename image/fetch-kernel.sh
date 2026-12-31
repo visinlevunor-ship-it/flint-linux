@@ -135,6 +135,8 @@ if [ -n "$GRAVEL" ]; then
     zstd -dqf "$file" -o "$DIR/kernel.tar" || { echo "cannot unpack $name (is zstd installed?)" >&2; exit 1; }
     tar -xf "$DIR/kernel.tar" -C "$DIR/kernel"
     rm -f "$DIR/kernel.tar"
+    # Drivers take a third of the room this way; Flint unpacks each one as it loads it.
+    find "$DIR/kernel/lib/modules" -name '*.ko' -print0 | xargs -0 -n 64 -P 8 gzip -9n
 fi
 echo "$PACKAGES" | while read -r sum path where; do
     [ -n "$sum" ] || continue
