@@ -12,7 +12,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 VERSION=1.1.19
 SHA256=7eaa775fc5ecaef75ee81b5f0e98c976560db8e1d4032190ea8d70144da1e4a9
 CACHE=${CACHE:-/tmp/ventoy-test}
-[ "$AFTER" = found ] && ENTRY=4 || ENTRY=3   # the serial port entry in boot.cfg / boot-live.cfg
+ENTRY=1
 
 mkdir -p "$CACHE"
 TAR=$CACHE/ventoy-$VERSION-linux.tar.gz

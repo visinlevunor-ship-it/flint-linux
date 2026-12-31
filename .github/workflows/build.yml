@@ -108,7 +108,7 @@ jobs:
         run: |
           cp --sparse=always target/flint-persistent.img /tmp/stick.img
           for mark in write found; do
-            ACCEL=-enable-kvm tests/qemu/liveboot.py /tmp/stick.img target/usb.ppm --usb --keep --entry 4 --mark $mark
+            ACCEL=-enable-kvm tests/qemu/liveboot.py /tmp/stick.img target/usb.ppm --usb --keep --mark $mark
           done
           rm /tmp/stick.img
       - name: Live ISO on Ventoy

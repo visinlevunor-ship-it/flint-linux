@@ -197,3 +197,16 @@ pub unsafe extern "C" fn initgroups(user: *const c_char, group: u32) -> c_int {
     let g = groups_of(fl::mem::cstr(user), group);
     fl::sys::ret_i(fl::sys::sc2(116 /* setgroups */, g.len(), g.as_ptr() as usize))
 }
+
+/// The home directory of a user, or of whoever runs this.
+pub unsafe fn home(user: Option<&[u8]>) -> Option<Vec<u8>> {
+    let p = match user {
+        Some(u) => {
+            let mut u = u.to_vec();
+            u.push(0);
+            getpwnam(u.as_ptr())
+        }
+        None => getpwuid(fl::sys::sc0(102) as u32),
+    };
+    (!p.is_null()).then(|| fl::mem::cstr((*p).dir).to_vec())
+}

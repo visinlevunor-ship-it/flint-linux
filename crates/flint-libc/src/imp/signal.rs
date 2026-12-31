@@ -167,7 +167,7 @@ pub unsafe extern "C" fn raise(sig: c_int) -> c_int {
 
 #[no_mangle]
 pub unsafe extern "C" fn pause() -> c_int {
-    ret_i(sys::sc0(sys::PAUSE))
+    ret_i(crate::imp::sys::cp1(34, 0))
 }
 
 #[no_mangle]

@@ -688,3 +688,15 @@ pub unsafe extern "C" fn globfree64(g: *mut Glob) {
 pub unsafe extern "C" fn glob_pattern_p(p: *const c_char, quote: c_int) -> c_int {
     has_magic(fl::mem::cstr(p), quote == 0) as c_int
 }
+
+/// The files a pattern stands for, for wordexp. None: out of memory.
+pub unsafe fn names(pattern: *const c_char) -> Option<Vec<Vec<u8>>> {
+    let mut g: Glob = core::mem::zeroed();
+    let r = glob(pattern, 0, None, &mut g);
+    if r == GLOB_NOSPACE {
+        return None;
+    }
+    let v = (0..g.pathc).map(|i| fl::mem::cstr(*g.pathv.add(i)).to_vec()).collect();
+    globfree(&mut g);
+    Some(v)
+}

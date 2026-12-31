@@ -21,6 +21,8 @@ const REG_EXTENDED: c_int = 1;
 const REG_ICASE: c_int = 2;
 const REG_NEWLINE: c_int = 4;
 const REG_NOSUB: c_int = 8;
+/// Ours: only the anchors know about new lines.
+const REG_LINES: c_int = 1 << 16;
 const REG_NOTBOL: c_int = 1;
 const REG_NOTEOL: c_int = 2;
 const REG_STARTEND: c_int = 4;
@@ -485,6 +487,7 @@ pub struct Prog {
     nregs: usize,
     icase: bool,
     newline: bool,
+    lines: bool,
     backrefs: bool,
 }
 
@@ -633,6 +636,7 @@ unsafe fn compile(p: &[u8], cflags: c_int) -> Result<Prog, c_int> {
         nregs: 2 * (ngroups + 1) + c.loops,
         icase: cflags & REG_ICASE != 0,
         newline: cflags & REG_NEWLINE != 0,
+        lines: cflags & (REG_NEWLINE | REG_LINES) != 0,
         backrefs: ps.has_backref,
     })
 }
@@ -641,8 +645,11 @@ unsafe fn compile(p: &[u8], cflags: c_int) -> Result<Prog, c_int> {
 
 struct Input<'a> {
     s: &'a [u8],
-    /// the region being searched within s
+    /// where the text begins, for anchors
     start: usize,
+    /// where a match may begin: the first and the last place
+    from: usize,
+    last: usize,
     end: usize,
     notbol: bool,
     noteol: bool,
@@ -696,8 +703,8 @@ impl Prog {
         let prev = self.prev_char(inp, pos);
         let next = self.char_at(inp, pos).map(|x| x.0);
         match a {
-            Assert::Bol => (pos == inp.start && !inp.notbol) || (self.newline && prev == Some(b'\n' as u32)),
-            Assert::Eol => (pos == inp.end && !inp.noteol) || (self.newline && next == Some(b'\n' as u32)),
+            Assert::Bol => (pos == inp.start && !inp.notbol) || (self.lines && prev == Some(b'\n' as u32)),
+            Assert::Eol => (pos == inp.end && !inp.noteol) || (self.lines && next == Some(b'\n' as u32)),
             Assert::BufStart => pos == inp.start,
             Assert::BufEnd => pos == inp.end,
             _ => {
@@ -769,10 +776,10 @@ impl Prog {
         let mut cur_gen = gen;
         let mut clist: Vec<(usize, Vec<isize>)> = Vec::new();
         let mut best: Option<Vec<isize>> = None;
-        let mut pos = inp.start;
+        let mut pos = inp.from;
         loop {
             // until something matched, a new thread starts here (lowest priority)
-            if best.is_none() {
+            if best.is_none() && pos <= inp.last {
                 self.add_thread(&mut clist, &mut seen, cur_gen, 0, vec![-1; self.nregs], inp, pos);
             }
             gen += 1;
@@ -817,8 +824,11 @@ impl Prog {
 
     fn backtrack(&self, inp: &Input) -> Result<Option<Vec<isize>>, c_int> {
         let mut budget: u64 = 20_000_000;
-        let mut start = inp.start;
+        let mut start = inp.from;
         loop {
+            if start > inp.last {
+                return Ok(None);
+            }
             let mut best: Option<Vec<isize>> = None;
             let mut stack: Vec<(usize, usize, Vec<isize>)> = vec![(0, start, vec![-1; self.nregs])];
             while let Some((mut pc, mut pos, mut caps)) = stack.pop() {
@@ -914,6 +924,15 @@ pub struct RegexT {
     bits: u32,
 }
 
+/// The bit fields after re_nsub: can_be_null (2 bits), regs_allocated (2), fastmap_accurate,
+/// no_sub, not_bol, not_eol, newline_anchor.
+const REGS_ALLOCATED: u32 = 3 << 2;
+const FASTMAP_ACCURATE: u32 = 1 << 4;
+const NO_SUB: u32 = 1 << 5;
+const NOT_BOL: u32 = 1 << 6;
+const NOT_EOL: u32 = 1 << 7;
+const NEWLINE_ANCHOR: u32 = 1 << 8;
+
 #[repr(C)]
 pub struct RegMatch {
     rm_so: c_int,
@@ -928,8 +947,7 @@ pub unsafe extern "C" fn regcomp(re: *mut RegexT, pattern: *const c_char, cflags
             (*re).re_nsub = p.ngroups;
             (*re).allocated = 1;
             (*re).used = p.insts.len();
-            // no_sub (bit 4) and newline_anchor (bit 7), as glibc records them
-            (*re).bits = if cflags & REG_NOSUB != 0 { 1 << 4 } else { 0 } | if cflags & REG_NEWLINE != 0 { 1 << 7 } else { 0 };
+            (*re).bits = if cflags & REG_NOSUB != 0 { NO_SUB } else { 0 } | if cflags & REG_NEWLINE != 0 { NEWLINE_ANCHOR } else { 0 };
             (*re).buffer = Box::into_raw(Box::new(p));
             0
         }
@@ -944,7 +962,7 @@ pub unsafe extern "C" fn regexec(re: *const RegexT, s: *const c_char, nmatch: si
         return REG_BADPAT;
     }
     let prog = &*prog;
-    let nosub = (*re).bits & (1 << 4) != 0;
+    let nosub = (*re).bits & NO_SUB != 0;
     let (start, end, bytes) = if eflags & REG_STARTEND != 0 && !pm.is_null() {
         let so = (*pm).rm_so.max(0) as usize;
         let eo = (*pm).rm_eo.max(0) as usize;
@@ -953,7 +971,7 @@ pub unsafe extern "C" fn regexec(re: *const RegexT, s: *const c_char, nmatch: si
         let b = fl::mem::cstr(s);
         (0, b.len(), b)
     };
-    let inp = Input { s: bytes, start, end, notbol: eflags & REG_NOTBOL != 0, noteol: eflags & REG_NOTEOL != 0 };
+    let inp = Input { s: bytes, start, from: start, last: end, end, notbol: eflags & REG_NOTBOL != 0, noteol: eflags & REG_NOTEOL != 0 };
     let caps = if prog.backrefs {
         match prog.backtrack(&inp) {
             Ok(c) => c,
@@ -1012,4 +1030,320 @@ pub unsafe extern "C" fn regerror(code: c_int, _re: *const RegexT, buf: *mut c_c
         *buf.add(n) = 0;
     }
     m.len() + 1
+}
+
+// --- the GNU interface ---------------------------------------------------------------------------------
+//
+// Older than POSIX's: the syntax is made of switches, and searches can go backwards or through two
+// strings. Patterns are rewritten as extended expressions.
+
+const CONTEXT_INDEP_ANCHORS: usize = 0x8;
+const CONTEXT_INDEP_OPS: usize = 0x10;
+const BACKSLASH_IN_LISTS: usize = 0x1;
+const BK_PLUS_QM: usize = 0x2;
+const DOT_NEWLINE: usize = 0x40;
+const HAT_LISTS_NOT_NEWLINE: usize = 0x100;
+const INTERVALS: usize = 0x200;
+const LIMITED_OPS: usize = 0x400;
+const NEWLINE_ALT: usize = 0x800;
+const NO_BK_BRACES: usize = 0x1000;
+const NO_BK_PARENS: usize = 0x2000;
+const NO_BK_REFS: usize = 0x4000;
+const NO_BK_VBAR: usize = 0x8000;
+const UNMATCHED_PAREN_ORD: usize = 0x2_0000;
+const NO_GNU_OPS: usize = 0x8_0000;
+const ICASE: usize = 0x40_0000;
+
+#[no_mangle]
+pub static mut re_syntax_options: usize = 0;
+#[no_mangle]
+pub static mut re_max_failures: c_int = 20000;
+#[no_mangle]
+pub unsafe extern "C" fn re_set_syntax(s: usize) -> usize {
+    let old = re_syntax_options;
+    re_syntax_options = s;
+    old
+}
+
+/// Rewrite a pattern of syntax `x` as a POSIX extended one.
+fn extended(p: &[u8], x: usize) -> Vec<u8> {
+    let on = |b: usize| x & b != 0;
+    let mut o = Vec::new();
+    let mut i = 0;
+    let mut depth = 0;
+    // Is this the start of an expression, where `*` is ordinary and `^` an anchor?
+    let mut fresh = true;
+    while i < p.len() {
+        let c = p[i];
+        let escaped = c == b'\\' && i + 1 < p.len();
+        let k = if escaped { p[i + 1] } else { c };
+        i += 1 + usize::from(escaped);
+        // Is this character, written this way, an operator?
+        let op = match k {
+            b'(' | b')' => escaped != on(NO_BK_PARENS),
+            b'{' | b'}' => on(INTERVALS) && escaped != on(NO_BK_BRACES),
+            b'|' => !on(LIMITED_OPS) && escaped != on(NO_BK_VBAR),
+            b'+' | b'?' => !on(LIMITED_OPS) && escaped == on(BK_PLUS_QM),
+            b'\n' => !escaped && on(NEWLINE_ALT),
+            _ => !escaped,
+        };
+        let literal = |o: &mut Vec<u8>, k: u8| {
+            if b"\\^$.[]|()*+?{}".contains(&k) {
+                o.push(b'\\');
+            }
+            o.push(k);
+        };
+        let was = core::mem::replace(&mut fresh, false);
+        if !op {
+            if escaped && (k.is_ascii_digit() && k != b'0' && !on(NO_BK_REFS) || b"wWsSbB<>`'".contains(&k) && !on(NO_GNU_OPS)) {
+                o.extend([b'\\', k]);
+            } else {
+                literal(&mut o, k);
+            }
+            continue;
+        }
+        match k {
+            b'(' => {
+                depth += 1;
+                fresh = true;
+                o.push(k);
+            }
+            b')' if depth == 0 && on(UNMATCHED_PAREN_ORD) => literal(&mut o, k),
+            b')' => {
+                depth -= 1;
+                o.push(k);
+            }
+            b'|' | b'\n' => {
+                fresh = true;
+                o.push(b'|');
+            }
+            b'*' | b'+' | b'?' if was && !on(CONTEXT_INDEP_OPS) => literal(&mut o, k),
+            b'^' => {
+                if was || on(CONTEXT_INDEP_ANCHORS) {
+                    fresh = true;
+                    o.push(k);
+                } else {
+                    literal(&mut o, k);
+                }
+            }
+            b'$' => {
+                let rest = &p[i..];
+                let ends = rest.is_empty()
+                    || rest.starts_with(if on(NO_BK_PARENS) { b")" } else { b"\\)" })
+                    || rest.starts_with(if on(NO_BK_VBAR) { b"|" } else { b"\\|" })
+                    || on(NEWLINE_ALT) && rest[0] == b'\n';
+                if ends || on(CONTEXT_INDEP_ANCHORS) { o.push(k) } else { literal(&mut o, k) }
+            }
+            b'.' if !on(DOT_NEWLINE) => o.extend(b"[^\n]"),
+            b'[' => {
+                let start = i;
+                o.push(b'[');
+                let not = p.get(i) == Some(&b'^');
+                if not {
+                    o.push(b'^');
+                    i += 1;
+                }
+                let first = i;
+                let mut slash = false;
+                while i < p.len() && (p[i] != b']' || i == first) {
+                    if p[i] == b'[' && i + 1 < p.len() && b":.=".contains(&p[i + 1]) {
+                        let kind = p[i + 1];
+                        if let Some(n) = p[i + 2..].windows(2).position(|w| w == [kind, b']']) {
+                            o.extend_from_slice(&p[i..i + n + 4]);
+                            i += n + 4;
+                            continue;
+                        }
+                    }
+                    if p[i] == b'\\' && on(BACKSLASH_IN_LISTS) && i + 1 < p.len() {
+                        i += 1;
+                        slash |= p[i] == b'\\';
+                    }
+                    o.push(p[i]);
+                    i += 1;
+                }
+                let _ = (start, slash);
+                if i < p.len() {
+                    if not && on(HAT_LISTS_NOT_NEWLINE) {
+                        o.push(b'\n');
+                    }
+                    o.push(b']');
+                    i += 1;
+                }
+            }
+            _ => o.push(k),
+        }
+    }
+    o
+}
+unsafe fn gnu_compile(p: &[u8], re: *mut RegexT) -> Result<(), c_int> {
+    let x = re_syntax_options;
+    let flags = REG_EXTENDED | REG_LINES | if x & ICASE != 0 { REG_ICASE } else { 0 };
+    let prog = compile(&extended(p, x), flags)?;
+    (*re).re_nsub = prog.ngroups;
+    (*re).allocated = 1;
+    (*re).used = prog.insts.len();
+    (*re).syntax = x;
+    (*re).bits = (*re).bits & !(NO_SUB | FASTMAP_ACCURATE) | NEWLINE_ANCHOR;
+    (*re).buffer = Box::into_raw(Box::new(prog));
+    Ok(())
+}
+unsafe fn message(e: c_int) -> *const c_char {
+    static mut KEPT: Vec<u8> = Vec::new();
+    let k = &mut *ptr::addr_of_mut!(KEPT);
+    k.clear();
+    k.extend_from_slice(MESSAGES.get(e as usize).copied().unwrap_or(b"Invalid regular expression"));
+    k.push(0);
+    k.as_ptr()
+}
+#[no_mangle]
+pub unsafe extern "C" fn re_compile_pattern(p: *const c_char, n: size_t, re: *mut RegexT) -> *const c_char {
+    match gnu_compile(core::slice::from_raw_parts(p, n), re) {
+        Ok(()) => ptr::null(),
+        Err(e) => message(e),
+    }
+}
+/// The table of bytes a match can begin with. Every byte is a correct, if generous, answer; the
+/// matcher here does not need it.
+#[no_mangle]
+pub unsafe extern "C" fn re_compile_fastmap(re: *mut RegexT) -> c_int {
+    if !(*re).fastmap.is_null() {
+        ptr::write_bytes((*re).fastmap, 1, 256);
+    }
+    (*re).bits |= FASTMAP_ACCURATE;
+    0
+}
+/// struct re_registers
+#[repr(C)]
+pub struct Registers {
+    n: u32,
+    start: *mut c_int,
+    end: *mut c_int,
+}
+unsafe fn store(re: *mut RegexT, r: *mut Registers, caps: &[isize], groups: usize) -> bool {
+    let need = groups + 1;
+    let ints = |n: usize| super::umem::malloc(4 * n).cast::<c_int>();
+    match ((*re).bits & REGS_ALLOCATED) >> 2 {
+        0 => {
+            // One more than there are groups, which marks the end with -1.
+            (*r).start = ints(need + 1);
+            (*r).end = ints(need + 1);
+            (*r).n = need as u32 + 1;
+            (*re).bits |= 1 << 2;
+        }
+        1 if ((*r).n as usize) < need + 1 => {
+            super::umem::free((*r).start.cast());
+            super::umem::free((*r).end.cast());
+            (*r).start = ints(need + 1);
+            (*r).end = ints(need + 1);
+            (*r).n = need as u32 + 1;
+        }
+        _ => {}
+    }
+    if (*r).start.is_null() || (*r).end.is_null() {
+        return false;
+    }
+    for i in 0..(*r).n as usize {
+        let (s, e) = if i < need && caps[2 * i] >= 0 && caps[2 * i + 1] >= 0 { (caps[2 * i], caps[2 * i + 1]) } else { (-1, -1) };
+        *(*r).start.add(i) = s as c_int;
+        *(*r).end.add(i) = e as c_int;
+    }
+    true
+}
+/// Where it matches first, starting at `start` and trying up to `range` places after (or, if
+/// negative, before) it: position and length. -1: nowhere, -2: an error.
+unsafe fn gnu_search(re: *mut RegexT, s: &[u8], start: c_int, range: c_int, r: *mut Registers, stop: c_int) -> (c_int, c_int) {
+    let len = s.len() as c_int;
+    if start < 0 || start > len || (*re).buffer.is_null() {
+        return (-1, -1);
+    }
+    let end = (start.saturating_add(range)).clamp(0, len);
+    let prog = &*(*re).buffer;
+    let mut text = s[..stop.clamp(0, len) as usize].to_vec();
+    if !(*re).translate.is_null() {
+        for c in &mut text {
+            *c = *(*re).translate.add((*c).into());
+        }
+    }
+    let run = |from: c_int, last: c_int| {
+        if from as usize > text.len() {
+            return Ok(None);
+        }
+        let inp = Input { s: &text, start: 0, from: from as usize, last: last as usize, end: text.len(), notbol: (*re).bits & NOT_BOL != 0, noteol: (*re).bits & NOT_EOL != 0 };
+        if prog.backrefs { prog.backtrack(&inp) } else { Ok(prog.pike(&inp)) }
+    };
+    let found = if range >= 0 {
+        run(start, end)
+    } else {
+        let mut at = start;
+        loop {
+            match run(at, at) {
+                Ok(None) if at > end => at -= 1,
+                r => break r,
+            }
+        }
+    };
+    match found {
+        Err(_) => (-2, -2),
+        Ok(None) => (-1, -1),
+        Ok(Some(caps)) => {
+            if !r.is_null() && (*re).bits & NO_SUB == 0 && !store(re, r, &caps, prog.ngroups) {
+                return (-2, -2);
+            }
+            (caps[0] as c_int, (caps[1] - caps[0]) as c_int)
+        }
+    }
+}
+unsafe fn both(a: *const u8, n: c_int, b: *const u8, m: c_int) -> Vec<u8> {
+    let part = |p: *const u8, n: c_int| if p.is_null() || n <= 0 { &[][..] } else { core::slice::from_raw_parts(p, n as usize) };
+    [part(a, n), part(b, m)].concat()
+}
+#[no_mangle]
+pub unsafe extern "C" fn re_search(re: *mut RegexT, s: *const u8, n: c_int, start: c_int, range: c_int, r: *mut Registers) -> c_int {
+    gnu_search(re, &both(s, n, ptr::null(), 0), start, range, r, n).0
+}
+#[no_mangle]
+pub unsafe extern "C" fn re_match(re: *mut RegexT, s: *const u8, n: c_int, start: c_int, r: *mut Registers) -> c_int {
+    gnu_search(re, &both(s, n, ptr::null(), 0), start, 0, r, n).1
+}
+#[no_mangle]
+pub unsafe extern "C" fn re_search_2(re: *mut RegexT, a: *const u8, n: c_int, b: *const u8, m: c_int, start: c_int, range: c_int, r: *mut Registers, stop: c_int) -> c_int {
+    if n < 0 || m < 0 || stop < 0 {
+        return -2;
+    }
+    gnu_search(re, &both(a, n, b, m), start, range, r, stop).0
+}
+#[no_mangle]
+pub unsafe extern "C" fn re_match_2(re: *mut RegexT, a: *const u8, n: c_int, b: *const u8, m: c_int, start: c_int, r: *mut Registers, stop: c_int) -> c_int {
+    if n < 0 || m < 0 || stop < 0 {
+        return -2;
+    }
+    gnu_search(re, &both(a, n, b, m), start, 0, r, stop).1
+}
+#[no_mangle]
+pub unsafe extern "C" fn re_set_registers(re: *mut RegexT, r: *mut Registers, n: u32, starts: *mut c_int, ends: *mut c_int) {
+    (*re).bits &= !REGS_ALLOCATED;
+    if n > 0 {
+        (*re).bits |= 1 << 2;
+        *r = Registers { n, start: starts, end: ends };
+    } else {
+        *r = Registers { n: 0, start: ptr::null_mut(), end: ptr::null_mut() };
+    }
+}
+static mut COMPILED: RegexT = RegexT { buffer: ptr::null_mut(), allocated: 0, used: 0, syntax: 0, fastmap: ptr::null_mut(), translate: ptr::null_mut(), re_nsub: 0, bits: 0 };
+/// BSD's pair: compile, then match, with the expression kept inside.
+#[no_mangle]
+pub unsafe extern "C" fn re_comp(s: *const c_char) -> *const c_char {
+    let re = ptr::addr_of_mut!(COMPILED);
+    if s.is_null() {
+        return if (*re).buffer.is_null() { b"No previous regular expression\0".as_ptr() } else { ptr::null() };
+    }
+    regfree(re);
+    match gnu_compile(fl::mem::cstr(s), re) {
+        Ok(()) => ptr::null(),
+        Err(e) => message(e),
+    }
+}
+#[no_mangle]
+pub unsafe extern "C" fn re_exec(s: *const c_char) -> c_int {
+    c_int::from(regexec(ptr::addr_of!(COMPILED), s, 0, ptr::null_mut(), 0) == 0)
 }

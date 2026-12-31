@@ -32,6 +32,7 @@ pub mod hooks;
 pub mod scan;
 pub mod vector;
 pub mod wide;
+pub mod words;
 pub mod background;
 pub mod db;
 pub mod ftw;

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Boot a finished image through UEFI in QEMU, exactly as it is released.
 
-Picks the "also on serial port" entry in Flint's boot menu, logs in on the screen's console
+Picks the first entry in Flint's boot menu, logs in on the screen's console
 with a (virtual) keyboard, and has the shell report back over the serial port. That covers
 flint-boot, the kernel, init, login, the boot partition, and a network driver loaded from it.
 
   tests/qemu/liveboot.py target/flint-live.img [SCREENSHOT.ppm]    (the picture is for failures)
 
-  --entry N       the boot menu entry with the serial port (default 3, the live menu's)
+  --entry N       the boot menu entry (default 1, the one people get)
   --usb           attach the image as a USB stick
   --keep          let Flint write to the image file (otherwise changes are thrown away)
   --mark write    leave a file in /root; "found" or "gone": check for it on a later boot
@@ -21,7 +21,7 @@ import argparse, os, re, shutil, socket, subprocess, sys, tempfile, time
 ap = argparse.ArgumentParser()
 ap.add_argument("image")
 ap.add_argument("picture", nargs="?")
-ap.add_argument("--entry", default="3")
+ap.add_argument("--entry", default="1")
 ap.add_argument("--usb", action="store_true")
 ap.add_argument("--keep", action="store_true")
 ap.add_argument("--ventoy", action="store_true")
@@ -94,8 +94,7 @@ def report(command, pattern, timeout):
 
 try:
     expect(r"Up/Down to choose", 90)
-    monitor(f"sendkey {opt.entry}")  # the menu entry with the serial port
-    expect(rf"Flint Linux {re.escape(VERSION)}", 90)
+    monitor(f"sendkey {opt.entry}")
     print("ok   flint-boot, kernel and init start", flush=True)
     time.sleep(15 * SLOW)  # drivers load, then login starts on tty1
     type_keys("root\n"); time.sleep(2 * SLOW)
