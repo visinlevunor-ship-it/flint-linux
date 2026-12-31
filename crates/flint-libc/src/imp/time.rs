@@ -41,7 +41,7 @@ pub unsafe extern "C" fn clock_settime(clk: clockid_t, ts: *const timespec) -> c
 /// Returns the error number (not -1/errno), as POSIX specifies for clock_nanosleep.
 #[no_mangle]
 pub unsafe extern "C" fn clock_nanosleep(clk: clockid_t, flags: c_int, req: *const timespec, rem: *mut timespec) -> c_int {
-    let r = sc4(sys::CLOCK_NANOSLEEP, clk as usize, flags as usize, req as usize, rem as usize);
+    let r = crate::imp::sys::cp4(sys::CLOCK_NANOSLEEP, clk as usize, flags as usize, req as usize, rem as usize);
     if r < 0 {
         (-r) as c_int
     } else {

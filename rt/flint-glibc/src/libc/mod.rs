@@ -2,6 +2,7 @@
 //! behaviour where glibc's differs).
 
 pub mod start;
+pub mod cancel;
 pub mod cells;
 pub mod string;
 pub mod locale;
@@ -77,6 +78,7 @@ pub unsafe fn init(argc: i32, argv: *mut *mut u8, envp: *mut *mut u8) {
     string::ctype_init();
     locale::locale_init();
     stdio::init();
+    cancel::init();
     start::init(argc, argv, envp);
 }
 

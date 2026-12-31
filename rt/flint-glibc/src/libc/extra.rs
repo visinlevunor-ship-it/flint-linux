@@ -337,7 +337,7 @@ pub extern "C" fn gnu_dev_makedev(maj: u32, min: u32) -> u64 {
 
 #[no_mangle]
 pub unsafe extern "C" fn wait4(pid: c_int, status: *mut c_int, options: c_int, rusage: *mut c_void) -> c_int {
-    fl::sys::ret_i(fl::sys::sc4(61 /* wait4 */, pid as usize, status as usize, options as usize, rusage as usize))
+    fl::sys::ret_i(crate::fl::sys::cp4(61 /* wait4 */, pid as usize, status as usize, options as usize, rusage as usize))
 }
 
 #[no_mangle]

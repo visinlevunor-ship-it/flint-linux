@@ -55,6 +55,13 @@ pub struct Thread {
     pub arg: *mut core::ffi::c_void,
     pub keys: [*mut core::ffi::c_void; KEYS_MAX],
     pub key_gen: [u32; KEYS_MAX],
+    /// Cancellation: 1 disabled, 2 asynchronous, 4 asked for, 8 already leaving
+    pub cancel: core::sync::atomic::AtomicU32,
+    /// The innermost cleanup handler (glibc's __pthread_unwind_buf_t), and the older kind
+    pub cleanup: usize,
+    pub old_cleanup: usize,
+    /// The exception that carries a leaving thread through C++ frames
+    pub exception: [usize; 8],
 }
 
 /// One object's TLS template and where its block sits: `offset` bytes below the thread

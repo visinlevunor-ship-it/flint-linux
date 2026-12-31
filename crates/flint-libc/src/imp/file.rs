@@ -7,15 +7,15 @@ use core::ptr;
 
 #[no_mangle]
 pub unsafe extern "C" fn open(path: *const c_char, flags: c_int, mode: mode_t) -> c_int {
-    ret_i(sc3(sys::OPEN, path as usize, flags as usize, mode as usize))
+    ret_i(crate::imp::sys::cp3(sys::OPEN, path as usize, flags as usize, mode as usize))
 }
 #[no_mangle]
 pub unsafe extern "C" fn openat(dir: c_int, path: *const c_char, flags: c_int, mode: mode_t) -> c_int {
-    ret_i(sc4(sys::OPENAT, dir as isize as usize, path as usize, flags as usize, mode as usize))
+    ret_i(crate::imp::sys::cp4(sys::OPENAT, dir as isize as usize, path as usize, flags as usize, mode as usize))
 }
 #[no_mangle]
 pub unsafe extern "C" fn close(fd: c_int) -> c_int {
-    let r = sc1(sys::CLOSE, fd as isize as usize);
+    let r = crate::imp::sys::cp1(sys::CLOSE, fd as isize as usize);
     // Linux closes the descriptor even when close is interrupted: not an error worth retrying
     if r == -(errno::EINTR as isize) {
         return 0;
@@ -24,19 +24,19 @@ pub unsafe extern "C" fn close(fd: c_int) -> c_int {
 }
 #[no_mangle]
 pub unsafe extern "C" fn read(fd: c_int, buf: *mut c_void, n: size_t) -> ssize_t {
-    ret(sc3(sys::READ, fd as isize as usize, buf as usize, n))
+    ret(crate::imp::sys::cp3(sys::READ, fd as isize as usize, buf as usize, n))
 }
 #[no_mangle]
 pub unsafe extern "C" fn write(fd: c_int, buf: *const c_void, n: size_t) -> ssize_t {
-    ret(sc3(sys::WRITE, fd as isize as usize, buf as usize, n))
+    ret(crate::imp::sys::cp3(sys::WRITE, fd as isize as usize, buf as usize, n))
 }
 #[no_mangle]
 pub unsafe extern "C" fn readv(fd: c_int, iov: *const iovec, n: c_int) -> ssize_t {
-    ret(sc3(sys::READV, fd as isize as usize, iov as usize, n as usize))
+    ret(crate::imp::sys::cp3(sys::READV, fd as isize as usize, iov as usize, n as usize))
 }
 #[no_mangle]
 pub unsafe extern "C" fn writev(fd: c_int, iov: *const iovec, n: c_int) -> ssize_t {
-    ret(sc3(sys::WRITEV, fd as isize as usize, iov as usize, n as usize))
+    ret(crate::imp::sys::cp3(sys::WRITEV, fd as isize as usize, iov as usize, n as usize))
 }
 #[no_mangle]
 pub unsafe extern "C" fn lseek(fd: c_int, off: off_t, whence: c_int) -> off_t {
@@ -89,7 +89,7 @@ pub unsafe extern "C" fn pipe2(fds: *mut c_int, flags: c_int) -> c_int {
 /// fcntl(fd, cmd, ...): every command's argument is a long or a pointer.
 #[no_mangle]
 pub unsafe extern "C" fn fcntl(fd: c_int, cmd: c_int, arg: usize) -> c_int {
-    ret_i(sc3(sys::FCNTL, fd as isize as usize, cmd as usize, arg))
+    ret_i(crate::imp::sys::cp3(sys::FCNTL, fd as isize as usize, cmd as usize, arg))
 }
 #[no_mangle]
 pub unsafe extern "C" fn ioctl(fd: c_int, req: c_ulong, arg: usize) -> c_int {
@@ -97,7 +97,7 @@ pub unsafe extern "C" fn ioctl(fd: c_int, req: c_ulong, arg: usize) -> c_int {
 }
 #[no_mangle]
 pub unsafe extern "C" fn fsync(fd: c_int) -> c_int {
-    ret_i(sc1(sys::FSYNC, fd as isize as usize))
+    ret_i(crate::imp::sys::cp1(sys::FSYNC, fd as isize as usize))
 }
 #[no_mangle]
 pub unsafe extern "C" fn sync() {
@@ -228,11 +228,11 @@ pub unsafe extern "C" fn sendfile(out: c_int, inp: c_int, off: *mut off_t, n: si
 }
 #[no_mangle]
 pub unsafe extern "C" fn splice(fd_in: c_int, off_in: *mut off_t, fd_out: c_int, off_out: *mut off_t, n: size_t, flags: c_uint) -> ssize_t {
-    ret(sc6(sys::SPLICE, fd_in as isize as usize, off_in as usize, fd_out as isize as usize, off_out as usize, n, flags as usize))
+    ret(crate::imp::sys::cp6(sys::SPLICE, fd_in as isize as usize, off_in as usize, fd_out as isize as usize, off_out as usize, n, flags as usize))
 }
 #[no_mangle]
 pub unsafe extern "C" fn poll(fds: *mut c_void, n: c_ulong, timeout: c_int) -> c_int {
-    ret_i(sc3(sys::POLL, fds as usize, n as usize, timeout as isize as usize))
+    ret_i(crate::imp::sys::cp3(sys::POLL, fds as usize, n as usize, timeout as isize as usize))
 }
 #[no_mangle]
 pub unsafe extern "C" fn mmap(addr: *mut c_void, len: size_t, prot: c_int, flags: c_int, fd: c_int, off: off_t) -> *mut c_void {
@@ -486,7 +486,7 @@ pub unsafe extern "C" fn truncate(path: *const c_char, len: off_t) -> c_int {
 }
 #[no_mangle]
 pub unsafe extern "C" fn fdatasync(fd: c_int) -> c_int {
-    ret_i(sys::sc1(75, fd as isize as usize))
+    ret_i(crate::imp::sys::cp1(75, fd as isize as usize))
 }
 /// flock(2): advisory whole-file locks (syscall 73).
 #[no_mangle]
@@ -495,11 +495,11 @@ pub unsafe extern "C" fn flock(fd: c_int, op: c_int) -> c_int {
 }
 #[no_mangle]
 pub unsafe extern "C" fn pread(fd: c_int, buf: *mut c_void, n: size_t, off: off_t) -> ssize_t {
-    ret(sc4(17, fd as isize as usize, buf as usize, n, off as usize))
+    ret(crate::imp::sys::cp4(17, fd as isize as usize, buf as usize, n, off as usize))
 }
 #[no_mangle]
 pub unsafe extern "C" fn pwrite(fd: c_int, buf: *const c_void, n: size_t, off: off_t) -> ssize_t {
-    ret(sc4(18, fd as isize as usize, buf as usize, n, off as usize))
+    ret(crate::imp::sys::cp4(18, fd as isize as usize, buf as usize, n, off as usize))
 }
 #[no_mangle]
 pub unsafe extern "C" fn fchdir(fd: c_int) -> c_int {

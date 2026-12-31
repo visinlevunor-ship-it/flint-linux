@@ -181,7 +181,7 @@ pub unsafe extern "C" fn pthread_getattr_np(t: pthread_t, a: *mut Attr) -> c_int
 unsafe extern "C" fn thread_start(t: *mut Thread) -> c_int {
     let f = (*t).start.unwrap_unchecked();
     let r = f((*t).arg);
-    pthread_exit(r)
+    finish(r)
 }
 
 /// What a thread with special attributes does to itself before it runs the program's function.
@@ -329,7 +329,7 @@ pub unsafe fn wait_dead_until(t: *mut Thread, clock: c_int, end: *const [i64; 2]
         // Shared: the kernel's exit-time wake is not a private futex operation.
         // FUTEX_WAIT_BITSET takes a point in time, by default on the monotonic clock.
         let op = 9 | if clock == 0 { 256 } else { 0 };
-        let r = sc6(sys::FUTEX, &(*t).tid as *const AtomicI32 as usize, op, tid as u32 as usize, end as usize, 0, u32::MAX as usize);
+        let r = sys::cp6(sys::FUTEX, &(*t).tid as *const AtomicI32 as usize, op, tid as u32 as usize, end as usize, 0, u32::MAX as usize);
         if r == -110 || r == -(EINVAL as isize) {
             return -r as c_int;
         }
@@ -360,18 +360,37 @@ pub unsafe extern "C" fn pthread_detach(th: pthread_t) -> c_int {
     0
 }
 
+/// Set by flint-glibc, whose threads run cleanup handlers and destructors on their way out.
+pub static mut LEAVE_HOOK: Option<unsafe fn(*mut c_void) -> !> = None;
+
 #[no_mangle]
 pub unsafe extern "C" fn pthread_exit(result: *mut c_void) -> ! {
+    match LEAVE_HOOK {
+        Some(leave) => leave(result),
+        None => finish(result),
+    }
+}
+/// The end of a thread, when nothing of the program is left on its stack.
+pub unsafe fn finish(result: *mut c_void) -> ! {
     let t = tls::current();
     if let Some(f) = EXIT_HOOK {
         f(t);
     }
     run_key_destructors(t);
     (*t).result = result;
-    THREADS.fetch_sub(1, Ordering::Relaxed);
+    if THREADS.fetch_sub(1, Ordering::AcqRel) == 1 {
+        // the last thread ends the process, successfully
+        extern "C" {
+            fn exit(code: c_int) -> !;
+        }
+        exit(0);
+    }
     if t == tls::main_thread() {
-        // the main thread ending the process this way is not supported: just end it
-        sc1(sys::EXIT, 0);
+        // the others go on; the process ends with the last of them
+        (*t).state.store(2, Ordering::Release);
+        loop {
+            sc1(sys::EXIT, 0);
+        }
     }
     if (*t).state.compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire).is_ok() {
         // joinable: the joiner unmaps once the kernel says the task is gone

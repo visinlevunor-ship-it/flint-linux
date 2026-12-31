@@ -32,10 +32,15 @@ const SA_RESTART: c_int = 0x1000_0000;
 
 #[no_mangle]
 pub unsafe extern "C" fn sigaction(sig: c_int, act: *const sigaction, old: *mut sigaction) -> c_int {
-    if !(1..=64).contains(&sig) {
+    // Two signals are the C library's own in flint-glibc, as in glibc.
+    if !(1..=64).contains(&sig) || cfg!(feature = "glibc") && matches!(sig, 32 | 33) {
         errno::set(errno::EINVAL);
         return -1;
     }
+    sigaction_any(sig, act, old)
+}
+/// The same for any signal.
+pub unsafe fn sigaction_any(sig: c_int, act: *const sigaction, old: *mut sigaction) -> c_int {
     let mut k = KSigaction { handler: 0, flags: 0, restorer: 0, mask: 0 };
     let kp = if let Some(a) = act.as_ref() {
         k.handler = a.handler;
@@ -73,7 +78,10 @@ pub unsafe extern "C" fn signal(sig: c_int, handler: usize) -> usize {
 
 #[no_mangle]
 pub unsafe extern "C" fn sigprocmask(how: c_int, set: *const sigset_t, old: *mut sigset_t) -> c_int {
-    let s = set.as_ref().map(|s| &s.val[0] as *const u64 as usize).unwrap_or(0);
+    // Nobody blocks the C library's own signals.
+    let own = if cfg!(feature = "glibc") { 3u64 << 31 } else { 0 };
+    let kept = set.as_ref().map(|s| if how == 1 { s.val[0] } else { s.val[0] & !own });
+    let s = kept.as_ref().map(|s| s as *const u64 as usize).unwrap_or(0);
     let mut o: u64 = 0;
     let r = sc4(sys::RT_SIGPROCMASK, how as usize, s, &mut o as *mut u64 as usize, 8);
     if r < 0 {
@@ -104,7 +112,7 @@ pub unsafe extern "C" fn sigemptyset(set: *mut sigset_t) -> c_int {
 #[no_mangle]
 pub unsafe extern "C" fn sigfillset(set: *mut sigset_t) -> c_int {
     (*set).val = [0; 16];
-    (*set).val[0] = !0;
+    (*set).val[0] = if cfg!(feature = "glibc") { !(3 << 31) } else { !0 };
     0
 }
 
@@ -143,7 +151,7 @@ pub unsafe extern "C" fn sigaltstack(ss: *const c_void, old: *mut c_void) -> c_i
 
 #[no_mangle]
 pub unsafe extern "C" fn sigtimedwait(set: *const sigset_t, info: *mut c_void, timeout: *const timespec) -> c_int {
-    ret_i(sc4(sys::RT_SIGTIMEDWAIT, &(*set).val[0] as *const u64 as usize, info as usize, timeout as usize, 8))
+    ret_i(crate::imp::sys::cp4(sys::RT_SIGTIMEDWAIT, &(*set).val[0] as *const u64 as usize, info as usize, timeout as usize, 8))
 }
 
 #[no_mangle]

@@ -677,7 +677,7 @@ pub unsafe extern "C" fn mq_close(q: c_int) -> c_int {
 }
 #[no_mangle]
 pub unsafe extern "C" fn mq_timedsend(q: c_int, m: *const c_char, n: size_t, prio: u32, t: *const Ts) -> c_int {
-    ret_i(sc5(242, q as usize, m as usize, n, prio as usize, t as usize))
+    ret_i(crate::fl::sys::cp5(242, q as usize, m as usize, n, prio as usize, t as usize))
 }
 #[no_mangle]
 pub unsafe extern "C" fn mq_send(q: c_int, m: *const c_char, n: size_t, prio: u32) -> c_int {
@@ -685,7 +685,7 @@ pub unsafe extern "C" fn mq_send(q: c_int, m: *const c_char, n: size_t, prio: u3
 }
 #[no_mangle]
 pub unsafe extern "C" fn mq_timedreceive(q: c_int, m: *mut c_char, n: size_t, prio: *mut u32, t: *const Ts) -> isize {
-    ret(sc5(243, q as usize, m as usize, n, prio as usize, t as usize))
+    ret(crate::fl::sys::cp5(243, q as usize, m as usize, n, prio as usize, t as usize))
 }
 #[no_mangle]
 pub unsafe extern "C" fn mq_receive(q: c_int, m: *mut c_char, n: size_t, prio: *mut u32) -> isize {
@@ -697,11 +697,11 @@ pub unsafe extern "C" fn mq_setattr(q: c_int, new: *const c_void, old: P) -> c_i
 }
 #[no_mangle]
 pub unsafe extern "C" fn msgsnd(q: c_int, m: *const c_void, n: size_t, f: c_int) -> c_int {
-    ret_i(sc4(69, q as usize, m as usize, n, f as usize))
+    ret_i(crate::fl::sys::cp4(69, q as usize, m as usize, n, f as usize))
 }
 #[no_mangle]
 pub unsafe extern "C" fn msgrcv(q: c_int, m: P, n: size_t, t: c_long, f: c_int) -> isize {
-    ret(sc5(70, q as usize, m as usize, n, t as usize, f as usize))
+    ret(crate::fl::sys::cp5(70, q as usize, m as usize, n, t as usize, f as usize))
 }
 #[no_mangle]
 pub unsafe extern "C" fn msgctl(q: c_int, cmd: c_int, b: P) -> c_int {
@@ -841,7 +841,7 @@ pub unsafe extern "C" fn timespec_getres(t: *mut Ts, base: c_int) -> c_int {
 const TCSBRK: u64 = 0x5409;
 #[no_mangle]
 pub unsafe extern "C" fn tcdrain(fd: c_int) -> c_int {
-    ioctl(fd, TCSBRK, 1usize)
+    ret_i(crate::fl::sys::cp3(16, fd as usize, TCSBRK as usize, 1))
 }
 #[no_mangle]
 pub unsafe extern "C" fn tcsendbreak(fd: c_int, duration: c_int) -> c_int {
@@ -1644,11 +1644,11 @@ pub unsafe extern "C" fn getdirentries(fd: c_int, b: P, n: size_t, base: *mut i6
 }
 #[no_mangle]
 pub unsafe extern "C" fn preadv2(fd: c_int, v: *const c_void, n: c_int, off: i64, flags: c_int) -> isize {
-    ret(sc6(327, fd as usize, v as usize, n as usize, off as usize, 0, flags as usize))
+    ret(crate::fl::sys::cp6(327, fd as usize, v as usize, n as usize, off as usize, 0, flags as usize))
 }
 #[no_mangle]
 pub unsafe extern "C" fn pwritev2(fd: c_int, v: *const c_void, n: c_int, off: i64, flags: c_int) -> isize {
-    ret(sc6(328, fd as usize, v as usize, n as usize, off as usize, 0, flags as usize))
+    ret(crate::fl::sys::cp6(328, fd as usize, v as usize, n as usize, off as usize, 0, flags as usize))
 }
 #[no_mangle]
 pub unsafe extern "C" fn closefrom(low: c_int) {

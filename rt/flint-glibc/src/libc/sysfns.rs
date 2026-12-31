@@ -15,6 +15,14 @@ type size_t = usize;
 type off_t = i64;
 
 macro_rules! sys {
+    // A cancellation point.
+    (point $name:ident($($a:ident: $t:ty),*) -> $r:ident = $nr:expr) => {
+        #[no_mangle]
+        pub unsafe extern "C" fn $name($($a: $t),*) -> $r {
+            let a = [$($a as usize),*, 0, 0, 0, 0, 0];
+            ret(crate::fl::sys::cp6($nr, a[0], a[1], a[2], a[3], a[4], a[5])) as $r
+        }
+    };
     ($name:ident($($a:ident: $t:ty),*) -> c_int = $nr:expr) => {
         #[no_mangle]
         pub unsafe extern "C" fn $name($($a: $t),*) -> c_int {
@@ -62,8 +70,8 @@ sys!(sched_getscheduler(pid: c_int) -> c_int = 145);
 sys!(sched_setparam(pid: c_int, s: P) -> c_int = 142);
 sys!(sched_getparam(pid: c_int, s: P) -> c_int = 143);
 sys!(sysinfo(i: P) -> c_int = 99);
-sys!(recvmmsg(fd: c_int, v: P, n: u32, f: c_int, t: P) -> c_int = 299);
-sys!(sendmmsg(fd: c_int, v: P, n: u32, f: c_int) -> c_int = 307);
+sys!(point recvmmsg(fd: c_int, v: P, n: u32, f: c_int, t: P) -> c_int = 299);
+sys!(point sendmmsg(fd: c_int, v: P, n: u32, f: c_int) -> c_int = 307);
 sys!(semget(k: c_int, n: c_int, f: c_int) -> c_int = 64);
 sys!(semop(id: c_int, o: P, n: size_t) -> c_int = 65);
 sys!(semtimedop(id: c_int, o: P, n: size_t, t: P) -> c_int = 220);
@@ -73,8 +81,8 @@ sys!(shmdt(a: P) -> c_int = 67);
 sys!(msgget(k: c_int, f: c_int) -> c_int = 68);
 sys!(epoll_create1(f: c_int) -> c_int = 291);
 sys!(epoll_ctl(e: c_int, op: c_int, fd: c_int, ev: P) -> c_int = 233);
-sys!(epoll_wait(e: c_int, ev: P, n: c_int, t: c_int) -> c_int = 232);
-sys!(epoll_pwait2(e: c_int, ev: P, n: c_int, t: P, s: P) -> c_int = 441);
+sys!(point epoll_wait(e: c_int, ev: P, n: c_int, t: c_int) -> c_int = 232);
+sys!(point epoll_pwait2(e: c_int, ev: P, n: c_int, t: P, s: P) -> c_int = 441);
 sys!(inotify_init1(f: c_int) -> c_int = 294);
 sys!(inotify_add_watch(fd: c_int, p: CP, m: u32) -> c_int = 254);
 sys!(inotify_rm_watch(fd: c_int, w: c_int) -> c_int = 255);
@@ -82,15 +90,15 @@ sys!(timerfd_create(c: c_int, f: c_int) -> c_int = 283);
 sys!(timerfd_settime(fd: c_int, f: c_int, n: P, o: P) -> c_int = 286);
 sys!(timerfd_gettime(fd: c_int, o: P) -> c_int = 287);
 sys!(memfd_create(n: CP, f: u32) -> c_int = 319);
-sys!(msync(a: P, n: size_t, f: c_int) -> c_int = 26);
+sys!(point msync(a: P, n: size_t, f: c_int) -> c_int = 26);
 sys!(mlock(a: P, n: size_t) -> c_int = 149);
 sys!(munlock(a: P, n: size_t) -> c_int = 150);
 sys!(mlockall(f: c_int) -> c_int = 151);
 sys!(munlockall() -> c_int = 152);
 sys!(mincore(a: P, n: size_t, v: P) -> c_int = 27);
-sys!(copy_file_range(a: c_int, ao: P, b: c_int, bo: P, n: size_t, f: u32) -> isize = 326);
-sys!(fallocate(fd: c_int, m: c_int, o: off_t, l: off_t) -> c_int = 285);
-sys!(fallocate64(fd: c_int, m: c_int, o: off_t, l: off_t) -> c_int = 285);
+sys!(point copy_file_range(a: c_int, ao: P, b: c_int, bo: P, n: size_t, f: u32) -> isize = 326);
+sys!(point fallocate(fd: c_int, m: c_int, o: off_t, l: off_t) -> c_int = 285);
+sys!(point fallocate64(fd: c_int, m: c_int, o: off_t, l: off_t) -> c_int = 285);
 sys!(readahead(fd: c_int, o: off_t, n: size_t) -> isize = 187);
 sys!(close_range(a: u32, b: u32, f: c_int) -> c_int = 436);
 sys!(statx(d: c_int, p: CP, f: c_int, m: u32, b: P) -> c_int = 332);
@@ -116,11 +124,11 @@ sys!(mount_setattr(d: c_int, p: CP, f: u32, a: P, s: size_t) -> c_int = 442);
 sys!(move_mount(a: c_int, ap: CP, b: c_int, bp: CP, f: u32) -> c_int = 429);
 sys!(open_tree(d: c_int, p: CP, f: u32) -> c_int = 428);
 sys!(name_to_handle_at(d: c_int, p: CP, h: P, m: P, f: c_int) -> c_int = 303);
-sys!(open_by_handle_at(d: c_int, h: P, f: c_int) -> c_int = 304);
+sys!(point open_by_handle_at(d: c_int, h: P, f: c_int) -> c_int = 304);
 sys!(getrandom(b: P, n: size_t, f: u32) -> isize = 318);
 sys!(mq_getsetattr(q: c_int, n: P, o: P) -> c_int = 245);
 sys!(personality(p: u64) -> c_int = 135);
-sys!(sync_file_range(fd: c_int, o: off_t, n: off_t, f: u32) -> c_int = 277);
+sys!(point sync_file_range(fd: c_int, o: off_t, n: off_t, f: u32) -> c_int = 277);
 sys!(syncfs(fd: c_int) -> c_int = 306);
 sys!(vhangup() -> c_int = 153);
 sys!(swapon(p: CP, f: c_int) -> c_int = 167);
@@ -136,8 +144,8 @@ sys!(renameat2(a: c_int, ap: CP, b: c_int, bp: CP, f: u32) -> c_int = 316);
 sys!(renameat(a: c_int, ap: CP, b: c_int, bp: CP) -> c_int = 264);
 sys!(symlinkat(a: CP, d: c_int, b: CP) -> c_int = 266);
 sys!(mknodat_raw(d: c_int, p: CP, m: u32, dev: u64) -> c_int = 259);
-sys!(tee(a: c_int, b: c_int, n: size_t, f: u32) -> isize = 276);
-sys!(vmsplice(fd: c_int, v: P, n: u64, f: u32) -> isize = 278);
+sys!(point tee(a: c_int, b: c_int, n: size_t, f: u32) -> isize = 276);
+sys!(point vmsplice(fd: c_int, v: P, n: u64, f: u32) -> isize = 278);
 sys!(pidfd_open(p: c_int, f: u32) -> c_int = 434);
 sys!(pidfd_send_signal(p: c_int, s: c_int, i: P, f: u32) -> c_int = 424);
 sys!(pidfd_getfd(p: c_int, fd: c_int, f: u32) -> c_int = 438);
@@ -242,12 +250,12 @@ pub unsafe extern "C" fn ptrace(req: c_int, pid: c_int, addr: P, data: P) -> c_l
 
 #[no_mangle]
 pub unsafe extern "C" fn select(n: c_int, r: P, w: P, e: P, tv: P) -> c_int {
-    ret_i(sc5(23, n as usize, r as usize, w as usize, e as usize, tv as usize))
+    ret_i(crate::fl::sys::cp5(23, n as usize, r as usize, w as usize, e as usize, tv as usize))
 }
 #[no_mangle]
 pub unsafe extern "C" fn pselect(n: c_int, r: P, w: P, e: P, ts: P, mask: P) -> c_int {
     let data = [mask as usize, 8usize];
-    ret_i(sc6(270, n as usize, r as usize, w as usize, e as usize, ts as usize, if mask.is_null() { 0 } else { data.as_ptr() as usize }))
+    ret_i(crate::fl::sys::cp6(270, n as usize, r as usize, w as usize, e as usize, ts as usize, if mask.is_null() { 0 } else { data.as_ptr() as usize }))
 }
 #[no_mangle]
 pub unsafe extern "C" fn ppoll(fds: P, n: u64, ts: *const c_void, mask: *const c_void) -> c_int {
@@ -259,7 +267,7 @@ pub unsafe extern "C" fn ppoll(fds: P, n: u64, ts: *const c_void, mask: *const c
         t.copy_from_slice(core::slice::from_raw_parts(ts as *const i64, 2));
         t.as_mut_ptr() as usize
     };
-    ret_i(sc5(271, fds as usize, n as usize, tp, mask as usize, 8))
+    ret_i(crate::fl::sys::cp5(271, fds as usize, n as usize, tp, mask as usize, 8))
 }
 #[no_mangle]
 pub unsafe extern "C" fn epoll_create(n: c_int) -> c_int {
@@ -271,7 +279,7 @@ pub unsafe extern "C" fn epoll_create(n: c_int) -> c_int {
 }
 #[no_mangle]
 pub unsafe extern "C" fn epoll_pwait(e: c_int, ev: P, n: c_int, t: c_int, s: P) -> c_int {
-    ret_i(sc6(281, e as usize, ev as usize, n as usize, t as usize, s as usize, 8))
+    ret_i(crate::fl::sys::cp6(281, e as usize, ev as usize, n as usize, t as usize, s as usize, 8))
 }
 #[no_mangle]
 pub unsafe extern "C" fn eventfd(v: u32, f: c_int) -> c_int {
@@ -430,11 +438,11 @@ pub unsafe extern "C" fn pwrite64(fd: c_int, b: *const c_void, n: size_t, o: off
 }
 #[no_mangle]
 pub unsafe extern "C" fn preadv(fd: c_int, v: P, n: c_int, o: off_t) -> isize {
-    ret(sc5(295, fd as usize, v as usize, n as usize, o as usize, 0))
+    ret(crate::fl::sys::cp5(295, fd as usize, v as usize, n as usize, o as usize, 0))
 }
 #[no_mangle]
 pub unsafe extern "C" fn pwritev(fd: c_int, v: P, n: c_int, o: off_t) -> isize {
-    ret(sc5(296, fd as usize, v as usize, n as usize, o as usize, 0))
+    ret(crate::fl::sys::cp5(296, fd as usize, v as usize, n as usize, o as usize, 0))
 }
 #[no_mangle]
 pub unsafe extern "C" fn preadv64(fd: c_int, v: P, n: c_int, o: off_t) -> isize {
@@ -1079,7 +1087,7 @@ pub unsafe extern "C" fn arc4random_uniform(upper: u32) -> u32 {
 #[no_mangle]
 pub unsafe extern "C" fn sigwait(set: *const u64, sig: *mut c_int) -> c_int {
     loop {
-        let r = sc4(128 /* rt_sigtimedwait */, set as usize, 0, 0, 8);
+        let r = crate::fl::sys::cp4(128 /* rt_sigtimedwait */, set as usize, 0, 0, 8);
         if r == -4 {
             continue;
         }
@@ -1092,7 +1100,7 @@ pub unsafe extern "C" fn sigwait(set: *const u64, sig: *mut c_int) -> c_int {
 }
 #[no_mangle]
 pub unsafe extern "C" fn sigwaitinfo(set: *const u64, info: P) -> c_int {
-    ret_i(sc4(128, set as usize, info as usize, 0, 8))
+    ret_i(crate::fl::sys::cp4(128, set as usize, info as usize, 0, 8))
 }
 #[no_mangle]
 pub unsafe extern "C" fn sigisemptyset(set: *const u64) -> c_int {
@@ -1114,7 +1122,7 @@ pub unsafe extern "C" fn sigpending(s: *mut u64) -> c_int {
 }
 #[no_mangle]
 pub unsafe extern "C" fn sigsuspend(s: *const u64) -> c_int {
-    ret_i(sc2(130, s as usize, 8))
+    ret_i(crate::fl::sys::cp2(130, s as usize, 8))
 }
 #[no_mangle]
 pub unsafe extern "C" fn siginterrupt(sig: c_int, flag: c_int) -> c_int {

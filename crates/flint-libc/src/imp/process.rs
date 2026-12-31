@@ -111,7 +111,7 @@ pub unsafe extern "C" fn execv(path: *const c_char, argv: *const *const c_char) 
 
 #[no_mangle]
 pub unsafe extern "C" fn waitpid(pid: pid_t, status: *mut c_int, options: c_int) -> pid_t {
-    ret_i(sc4(sys::WAIT4, pid as isize as usize, status as usize, options as usize, 0))
+    ret_i(crate::imp::sys::cp4(sys::WAIT4, pid as isize as usize, status as usize, options as usize, 0))
 }
 
 #[no_mangle]
@@ -121,7 +121,7 @@ pub unsafe extern "C" fn wait(status: *mut c_int) -> pid_t {
 
 #[no_mangle]
 pub unsafe extern "C" fn waitid(idtype: c_int, id: c_uint, info: *mut c_void, options: c_int) -> c_int {
-    ret_i(sc5(sys::WAITID, idtype as usize, id as usize, info as usize, options as usize, 0))
+    ret_i(crate::imp::sys::cp5(sys::WAITID, idtype as usize, id as usize, info as usize, options as usize, 0))
 }
 
 #[no_mangle]

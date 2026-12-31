@@ -166,7 +166,7 @@ unsafe fn queue<R>(f: impl FnOnce(&mut Queue) -> R) -> R {
 }
 /// Wait until `a` is no longer `v`: 0, or -ETIMEDOUT, -EINTR, ...
 unsafe fn wait(a: &AtomicU32, v: u32, t: *const Ts) -> isize {
-    sc4(202, a.as_ptr() as usize, 128, v as usize, t as usize)
+    crate::fl::sys::cp4(202, a.as_ptr() as usize, 128, v as usize, t as usize)
 }
 unsafe fn wake(a: &AtomicU32) {
     a.fetch_add(1, SeqCst);

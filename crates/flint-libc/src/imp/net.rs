@@ -17,7 +17,7 @@ pub unsafe extern "C" fn bind(fd: c_int, addr: *const c_void, len: socklen_t) ->
 }
 #[no_mangle]
 pub unsafe extern "C" fn connect(fd: c_int, addr: *const c_void, len: socklen_t) -> c_int {
-    ret_i(sc3(sys::CONNECT, fd as isize as usize, addr as usize, len as usize))
+    ret_i(crate::imp::sys::cp3(sys::CONNECT, fd as isize as usize, addr as usize, len as usize))
 }
 #[no_mangle]
 pub unsafe extern "C" fn listen(fd: c_int, backlog: c_int) -> c_int {
@@ -25,7 +25,7 @@ pub unsafe extern "C" fn listen(fd: c_int, backlog: c_int) -> c_int {
 }
 #[no_mangle]
 pub unsafe extern "C" fn accept4(fd: c_int, addr: *mut c_void, len: *mut socklen_t, flags: c_int) -> c_int {
-    ret_i(sc4(288, fd as isize as usize, addr as usize, len as usize, flags as usize))
+    ret_i(crate::imp::sys::cp4(288, fd as isize as usize, addr as usize, len as usize, flags as usize))
 }
 #[no_mangle]
 pub unsafe extern "C" fn accept(fd: c_int, addr: *mut c_void, len: *mut socklen_t) -> c_int {
@@ -53,7 +53,7 @@ pub unsafe extern "C" fn getsockopt(fd: c_int, level: c_int, name: c_int, val: *
 }
 #[no_mangle]
 pub unsafe extern "C" fn sendto(fd: c_int, buf: *const c_void, n: size_t, flags: c_int, addr: *const c_void, len: socklen_t) -> ssize_t {
-    ret(sc6(sys::SENDTO, fd as isize as usize, buf as usize, n, flags as usize, addr as usize, len as usize))
+    ret(crate::imp::sys::cp6(sys::SENDTO, fd as isize as usize, buf as usize, n, flags as usize, addr as usize, len as usize))
 }
 #[no_mangle]
 pub unsafe extern "C" fn send(fd: c_int, buf: *const c_void, n: size_t, flags: c_int) -> ssize_t {
@@ -61,7 +61,7 @@ pub unsafe extern "C" fn send(fd: c_int, buf: *const c_void, n: size_t, flags: c
 }
 #[no_mangle]
 pub unsafe extern "C" fn recvfrom(fd: c_int, buf: *mut c_void, n: size_t, flags: c_int, addr: *mut c_void, len: *mut socklen_t) -> ssize_t {
-    ret(sc6(sys::RECVFROM, fd as isize as usize, buf as usize, n, flags as usize, addr as usize, len as usize))
+    ret(crate::imp::sys::cp6(sys::RECVFROM, fd as isize as usize, buf as usize, n, flags as usize, addr as usize, len as usize))
 }
 #[no_mangle]
 pub unsafe extern "C" fn recv(fd: c_int, buf: *mut c_void, n: size_t, flags: c_int) -> ssize_t {
@@ -69,9 +69,9 @@ pub unsafe extern "C" fn recv(fd: c_int, buf: *mut c_void, n: size_t, flags: c_i
 }
 #[no_mangle]
 pub unsafe extern "C" fn sendmsg(fd: c_int, msg: *const c_void, flags: c_int) -> ssize_t {
-    ret(sc3(sys::SENDMSG, fd as isize as usize, msg as usize, flags as usize))
+    ret(crate::imp::sys::cp3(sys::SENDMSG, fd as isize as usize, msg as usize, flags as usize))
 }
 #[no_mangle]
 pub unsafe extern "C" fn recvmsg(fd: c_int, msg: *mut c_void, flags: c_int) -> ssize_t {
-    ret(sc3(sys::RECVMSG, fd as isize as usize, msg as usize, flags as usize))
+    ret(crate::imp::sys::cp3(sys::RECVMSG, fd as isize as usize, msg as usize, flags as usize))
 }

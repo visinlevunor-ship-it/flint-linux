@@ -187,3 +187,87 @@ pub const PIPE2: usize = 293;
 pub const PRLIMIT64: usize = 302;
 pub const GETRANDOM: usize = 318;
 pub const CLOSE_RANGE: usize = 436;
+
+// --- cancellation points -----------------------------------------------------------------------
+//
+// cp1 to cp6 are system calls at which a thread can be cancelled. Only flint-glibc has threads
+// that can; elsewhere they are the plain calls.
+
+#[cfg(not(feature = "glibc"))]
+pub use {sc1 as cp1, sc2 as cp2, sc3 as cp3, sc4 as cp4, sc5 as cp5, sc6 as cp6};
+
+#[cfg(feature = "glibc")]
+mod points {
+    use crate::imp::tls;
+    use core::sync::atomic::Ordering;
+
+    core::arch::global_asm!(
+        // isize __flint_cp(flags, n, a, b, c, d, e, f): -ECANCELED instead of the call if the
+        // thread is to be cancelled. The cancelling signal's handler moves a thread that is
+        // between the two marks to __flint_cp_cancel, so a call is either made or not.
+        ".globl __flint_cp",
+        ".type __flint_cp,@function",
+        "__flint_cp:",
+        ".globl __flint_cp_begin",
+        "__flint_cp_begin:",
+        "mov eax, [rdi]",
+        "and eax, 13",
+        "cmp eax, 4",
+        "je __flint_cp_cancel",
+        "mov rax, rsi",
+        "mov rdi, rdx",
+        "mov rsi, rcx",
+        "mov rdx, r8",
+        "mov r10, r9",
+        "mov r8, [rsp + 8]",
+        "mov r9, [rsp + 16]",
+        "syscall",
+        ".globl __flint_cp_end",
+        "__flint_cp_end:",
+        "ret",
+        ".globl __flint_cp_cancel",
+        "__flint_cp_cancel:",
+        "mov rax, -125",
+        "ret",
+        ".size __flint_cp, . - __flint_cp",
+    );
+    extern "C" {
+        fn __flint_cp(flags: *const u32, n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) -> isize;
+    }
+    /// Set by flint-glibc: end this thread, which is being cancelled.
+    pub static mut CANCELLED: Option<unsafe fn() -> !> = None;
+
+    pub unsafe fn wanted() -> bool {
+        (*tls::current()).cancel.load(Ordering::Relaxed) & 13 == 4
+    }
+    /// The call without acting on a cancellation: for callers with something to put back first.
+    pub unsafe fn cp_raw(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) -> isize {
+        __flint_cp((*tls::current()).cancel.as_ptr(), n, a, b, c, d, e, f)
+    }
+    pub unsafe fn cp6(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) -> isize {
+        let r = cp_raw(n, a, b, c, d, e, f);
+        if (r == -125 || r == -4) && wanted() {
+            if let Some(leave) = CANCELLED {
+                leave();
+            }
+        }
+        r
+    }
+    pub unsafe fn cp1(n: usize, a: usize) -> isize {
+        cp6(n, a, 0, 0, 0, 0, 0)
+    }
+    pub unsafe fn cp2(n: usize, a: usize, b: usize) -> isize {
+        cp6(n, a, b, 0, 0, 0, 0)
+    }
+    pub unsafe fn cp3(n: usize, a: usize, b: usize, c: usize) -> isize {
+        cp6(n, a, b, c, 0, 0, 0)
+    }
+    pub unsafe fn cp4(n: usize, a: usize, b: usize, c: usize, d: usize) -> isize {
+        cp6(n, a, b, c, d, 0, 0)
+    }
+    pub unsafe fn cp5(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize) -> isize {
+        cp6(n, a, b, c, d, e, 0)
+    }
+}
+#[cfg(feature = "glibc")]
+pub use points::*;

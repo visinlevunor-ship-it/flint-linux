@@ -56,6 +56,18 @@ unsafe fn futex_wait(a: *const AtomicU32, val: u32, abs: *const Timespec, clock:
     }
 }
 
+/// The same, but ending early (as if interrupted) if the thread is to be cancelled. The caller
+/// puts its things in order and then calls `cancel::point`.
+unsafe fn futex_wait_point(a: *const AtomicU32, val: u32, abs: *const Timespec, clock: c_int, shared: bool) -> c_int {
+    let op = FUTEX_WAIT_BITSET | if shared { 0 } else { FUTEX_PRIVATE } | if clock == 0 && !abs.is_null() { FUTEX_CLOCK_REALTIME } else { 0 };
+    match fl::sys::cp_raw(fl::sys::FUTEX, a as usize, op, val as usize, abs as usize, 0, 0xffff_ffff) {
+        0 => 0,
+        -110 => ETIMEDOUT,
+        -4 | -125 => EINTR,
+        _ => EAGAIN,
+    }
+}
+
 unsafe fn futex_wake(a: *const AtomicU32, n: i32, shared: bool) {
     fl::sys::sc3(fl::sys::FUTEX, a as usize, FUTEX_WAKE | if shared { 0 } else { FUTEX_PRIVATE }, n as usize);
 }
@@ -316,11 +328,17 @@ unsafe fn cond_wait(c: *mut Cond, m: *mut Mutex, abs: *const Timespec, clock: c_
     let saved = (*m).count;
     (*m).count = 1;
     pthread_mutex_unlock(m);
-    let r = futex_wait(&(*c).seq, seq, abs, clock, (*c).shared != 0);
+    let r = futex_wait_point(&(*c).seq, seq, abs, clock, (*c).shared != 0);
     // relock (marking it contended: others may be waiting after a broadcast)
     let mut rr = mutex_lock(m, ptr::null(), 0);
     if rr == 0 {
         (*m).count = saved.max(1);
+    }
+    if fl::sys::wanted() {
+        // Cancelled: the mutex is held again, as cleanup handlers expect, and a wake-up that
+        // may have been meant for this thread goes to another.
+        pthread_cond_signal(c);
+        super::cancel::point();
     }
     if r == ETIMEDOUT {
         rr = ETIMEDOUT;
@@ -645,6 +663,9 @@ pub unsafe extern "C" fn sem_post(s: *mut Sem) -> c_int {
     0
 }
 unsafe fn sem_wait_impl(s: *mut Sem, abs: *const Timespec, clock: c_int, try_: bool) -> c_int {
+    if !try_ {
+        super::cancel::point();
+    }
     loop {
         let v = (*s).value.load(Ordering::Relaxed);
         if v > 0 {
@@ -662,8 +683,9 @@ unsafe fn sem_wait_impl(s: *mut Sem, abs: *const Timespec, clock: c_int, try_: b
             return -1;
         }
         (*s).waiters.fetch_add(1, Ordering::Relaxed);
-        let r = futex_wait(&(*s).value, 0, abs, clock, (*s).shared != 0);
+        let r = futex_wait_point(&(*s).value, 0, abs, clock, (*s).shared != 0);
         (*s).waiters.fetch_sub(1, Ordering::Relaxed);
+        super::cancel::point();
         if r == ETIMEDOUT || r == EINTR {
             fl::errno::set(r);
             return -1;
@@ -812,39 +834,6 @@ pub unsafe extern "C" fn pthread_tryjoin_np(t: pthread_t, ret: *mut *mut c_void)
         return EBUSY;
     }
     fl::thread::pthread_join(t, ret)
-}
-
-// --- cancellation: threads are never cancelled asynchronously here --------------------
-
-#[no_mangle]
-pub unsafe extern "C" fn pthread_setcancelstate(s: c_int, old: *mut c_int) -> c_int {
-    if !old.is_null() {
-        *old = 0;
-    }
-    let _ = s;
-    0
-}
-#[no_mangle]
-pub unsafe extern "C" fn pthread_setcanceltype(t: c_int, old: *mut c_int) -> c_int {
-    if !old.is_null() {
-        *old = 0;
-    }
-    let _ = t;
-    0
-}
-#[no_mangle]
-pub unsafe extern "C" fn pthread_testcancel() {}
-#[no_mangle]
-pub unsafe extern "C" fn pthread_cancel(_t: pthread_t) -> c_int {
-    0
-}
-#[no_mangle]
-pub unsafe extern "C" fn __pthread_register_cancel(_buf: *mut c_void) {}
-#[no_mangle]
-pub unsafe extern "C" fn __pthread_unregister_cancel(_buf: *mut c_void) {}
-#[no_mangle]
-pub unsafe extern "C" fn __pthread_unwind_next(_buf: *mut c_void) -> ! {
-    fl::start::abort()
 }
 
 #[no_mangle]
