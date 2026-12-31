@@ -115,7 +115,7 @@ class Machine:
                     raise AssertionError(f"QEMU ended while waiting for {pattern!r}")
                 self.raw += data.decode("utf-8", "replace").replace("\r", "")
                 # Colours aside; a sequence can come in two pieces.
-                done = re.search(r"(\x1b(\[[0-9;]*)?)?$", self.raw).start()
+                done = re.search(r"(\x1b(\[[0-9;]*)?)?\Z", self.raw).start()
                 self.text += re.sub(r"\x1b\[[0-9;]*m", "", self.raw[:done])
                 self.raw = self.raw[done:]
         raise AssertionError(f"no {pattern!r}")

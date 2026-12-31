@@ -279,8 +279,8 @@ pub unsafe extern "C" fn sysconf(name: c_int) -> c_long {
         197 => cache(12), // without a fourth level glibc says 0 or -1, depending on the processor
         // _SC_MINSIGSTKSZ and _SC_SIGSTKSZ: a signal's frame holds all registers there are.
         249 | 250 => {
-            let least = getauxval(51).max(2048) as c_long;
-            if name == 249 { least } else { least * 4 }
+            let least = match getauxval(51) as c_long { 0 => 2048, n => n };
+            if name == 249 { least } else { (least * 4).max(8192) }
         }
         // Known, but without a limit, or not there: -1, and errno is left alone.
         0..=40 | 43..=199 | 235..=240 | 242..=246 => -1,
