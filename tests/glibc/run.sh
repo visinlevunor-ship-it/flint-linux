@@ -37,11 +37,18 @@ for name in "$@"; do
     # shellcheck disable=SC2086
     cc $flags -o "$WORK/flint" "$src" -lm -lmvec -lresolv -Wl,--dynamic-linker="$LD" 2>/dev/null
     code=0
-    (cd "$WORK" && ulimit -v 12000000 -f 200000 && timeout -k 5 60 ./real > real.out 2>&1) || code=$?
+    (cd "$WORK" && ulimit -v 12000000 && ulimit -f 200000 && timeout -k 5 60 ./real > real.out 2>&1) || code=$?
     echo "exit $code" >> "$WORK/real.out"
     code=0
-    (cd "$WORK" && ulimit -v 12000000 -f 200000 && timeout -k 5 60 ./flint > flint.out 2>&1) || code=$?
+    (cd "$WORK" && ulimit -v 12000000 && ulimit -f 200000 && timeout -k 5 60 ./flint > flint.out 2>&1) || code=$?
     echo "exit $code" >> "$WORK/flint.out"
+    # Two programs that did not run at all would print the same, too.
+    if [ "$(wc -l < "$WORK/real.out")" -lt 3 ]; then
+        bad=1
+        echo "FAIL $name (nothing printed on glibc)"
+        echo "::error title=glibc $name::it printed nothing on glibc: $(tail -n 3 "$WORK/real.out" | tr '\n' ' ')"
+        continue
+    fi
     # Neither endless output nor endless memory may take the machine down: hence the limits.
     # A test that crashes on glibc itself shows nothing.
     case $(tail -n 1 "$WORK/real.out") in
