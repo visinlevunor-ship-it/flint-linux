@@ -65,6 +65,12 @@ pub fn main(_args: Vec<String>) -> i32 {
     1
 }
 
+/// Is version `a` (MAJOR.MINOR) newer than `b`?
+fn newer(a: &str, b: &str) -> bool {
+    let parse = |v: &str| v.split_once('.').and_then(|(x, y)| Some((x.parse::<u32>().ok()?, y.parse::<u32>().ok()?)));
+    matches!((parse(a), parse(b)), (Some(a), Some(b)) if a > b)
+}
+
 fn banner() {
     let tty = tty_name().unwrap_or_else(|| "?".to_string());
     if flint_core::live::is_live() {
@@ -72,6 +78,11 @@ fn banner() {
         println!("Live session: nothing is saved. Everything you change is gone after a reboot.\n");
     } else {
         println!("\n{} on {tty}\n", version::long());
+        // flint-update leaves the version it installed here; it starts with the next boot.
+        let installed = fs::read_to_string("/usr/lib/flint/system/VERSION").unwrap_or_default();
+        if newer(installed.trim(), version::NUMBER) {
+            println!("Flint {} is installed. Restart to use it.\n", installed.trim());
+        }
         // Written by flint-setup (crates/flint-setup/src/firstboot.rs) when it finishes.
         if !std::path::Path::new("/var/lib/flint/setup-done").exists() {
             println!("First boot? Log in as root (password: flint) and run flint-setup to choose your");

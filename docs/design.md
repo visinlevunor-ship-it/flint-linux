@@ -70,6 +70,10 @@ After that, init mounts the data partition and switches to an overlay root:
 - **Lower layer:** the base system, from RAM.
 - **Upper layer:** the data partition.
 
+The first boot after an update moves copies of the base system's own programs from the data
+partition to `root/replaced/` on it, because they would hide the new ones. Files of installed
+packages stay.
+
 Everything you change goes to the data partition. The base system itself is never modified, so
 `flint-update` can replace it without touching your data. On shutdown, init remounts the data
 partition read-only first, so it is always clean.

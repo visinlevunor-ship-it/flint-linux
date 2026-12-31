@@ -12,10 +12,11 @@
 //! A live session (`flint.live=1`, or the older `flint.persist=0`, on the kernel command
 //! line) skips all of this: no data partition is looked for or made, and nothing is saved.
 
+use std::collections::HashSet;
 use std::ffi::CString;
 use std::fs;
 use std::io;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -251,6 +252,12 @@ pub fn setup() -> Result<Option<String>, String> {
     mkdir(&upper).map_err(undo)?;
     mkdir(&work).map_err(undo)?;
     mount("/", &lower, "", libc::MS_BIND, None).map_err(undo)?;
+    // Not worth failing the boot for: without it the system still starts.
+    match retire_old_copies(Path::new(&lower), Path::new(&format!("{data}/root")), &flint_core::version::long()) {
+        Ok(moved) if moved.is_empty() => {}
+        Ok(moved) => flint_core::flint_info!("updated: moved old copies of {} out of the way", moved.join(", ")),
+        Err(e) => flint_core::flint_warn!("checking for old copies of system files: {e}"),
+    }
     let opts = format!("lowerdir={lower},upperdir={upper},workdir={work}");
     if let Err(e) = mount("overlay", &root, "overlay", 0, Some(&opts)) {
         let _ = sys::umount(&lower);
@@ -289,9 +296,102 @@ pub fn setup() -> Result<Option<String>, String> {
     Ok(Some(format!("/dev/{dev}")))
 }
 
+/// After an update, copies of the base system's own programs on the data partition would
+/// hide the new ones: `login` could say one version and `flint --version` another, or an old
+/// `su` stay in use. So the first boot of a new base moves such copies out of the way, to
+/// `replaced/OLD VERSION/` next to `upper`. Files that belong to an installed package stay.
+/// `lower` is the new base, `store` the directory that holds `upper`. Returns what was moved.
+pub fn retire_old_copies(lower: &Path, store: &Path, version: &str) -> io::Result<Vec<String>> {
+    let upper = store.join("upper");
+    let mark = store.join("base-version");
+    let last = fs::read_to_string(&mark).unwrap_or_default();
+    if last.trim() == version {
+        return Ok(Vec::new());
+    }
+    let mut paths: Vec<String> = ["init", "etc/os-release", "usr/lib/flint/version-nolibc", "lib64/ld-linux-x86-64.so.2"].map(String::from).to_vec();
+    for dir in ["bin", "sbin"] {
+        if let Ok(rd) = fs::read_dir(lower.join(dir)) {
+            paths.extend(rd.flatten().map(|e| format!("{dir}/{}", e.file_name().to_string_lossy())));
+        }
+    }
+    paths.sort();
+    let mut owned = HashSet::new();
+    if let Ok(rd) = fs::read_dir(upper.join("var/lib/pkg/installed")) {
+        for e in rd.flatten() {
+            let text = fs::read_to_string(e.path()).unwrap_or_default();
+            // kind, mode, checksum, path (see flint-pkg's db.rs)
+            let files = text.split_once("\nfiles:\n").map_or("", |(_, f)| f);
+            owned.extend(files.lines().filter_map(|l| l.splitn(4, '\t').nth(3)).map(String::from));
+        }
+    }
+    let from: String = last.trim().chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '-' }).collect();
+    let aside = store.join("replaced").join(if from.is_empty() { "older" } else { &from });
+    let mut moved = Vec::new();
+    for p in paths {
+        let old = upper.join(&p);
+        let Ok(meta) = fs::symlink_metadata(&old) else { continue };
+        let kind = meta.file_type();
+        // Anything else is a directory, or overlayfs' mark for a deleted file.
+        if !(kind.is_file() || kind.is_symlink()) || owned.contains(&p) {
+            continue;
+        }
+        let to = aside.join(&p);
+        if let Some(dir) = to.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        fs::rename(&old, &to)?;
+        moved.push(p);
+    }
+    // Old setuid programs must not be reachable by users there.
+    if aside.is_dir() {
+        fs::set_permissions(store.join("replaced"), fs::Permissions::from_mode(0o700))?;
+    }
+    let tmp = store.join("base-version.new");
+    fs::write(&tmp, format!("{version}\n"))?;
+    fs::rename(&tmp, &mark)?;
+    Ok(moved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_retires_old_copies_of_the_base() {
+        let t = std::env::temp_dir().join(format!("flint-retire-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        let (lower, store) = (t.join("lower"), t.join("root"));
+        let upper = store.join("upper");
+        let put = |root: &Path, p: &str, text: &str| {
+            fs::create_dir_all(root.join(p).parent().unwrap()).unwrap();
+            fs::write(root.join(p), text).unwrap();
+        };
+        for p in ["bin/flint", "bin/su", "bin/ls", "sbin/login", "etc/os-release"] {
+            put(&lower, p, "new");
+            put(&upper, p, "old");
+        }
+        put(&upper, "bin/mine", "the user's own");
+        put(&upper, "etc/passwd", "settings");
+        put(&upper, "var/lib/pkg/installed/coreutils", "name: coreutils\nversion: 9\nfiles:\nd\t755\t\tbin\nf\t755\tabc\tbin/ls\n");
+
+        let moved = retire_old_copies(&lower, &store, "Flint Linux 1.2 (abc)").unwrap();
+        assert_eq!(moved, ["bin/flint", "bin/su", "etc/os-release", "sbin/login"]);
+        for p in &moved {
+            assert!(!upper.join(p).exists(), "{p} would still hide the new one");
+            assert_eq!(fs::read_to_string(store.join("replaced/older").join(p)).unwrap(), "old", "kept, not deleted");
+        }
+        for (p, text) in [("bin/ls", "old"), ("bin/mine", "the user's own"), ("etc/passwd", "settings")] {
+            assert_eq!(fs::read_to_string(upper.join(p)).unwrap(), text);
+        }
+        assert_eq!(fs::metadata(store.join("replaced")).unwrap().permissions().mode() & 0o777, 0o700);
+
+        // The same base again: what the user changes now is left alone, until the next update.
+        put(&upper, "bin/su", "changed");
+        assert!(retire_old_copies(&lower, &store, "Flint Linux 1.2 (abc)").unwrap().is_empty());
+        assert_eq!(retire_old_copies(&lower, &store, "Flint Linux 1.3 (def)").unwrap(), ["bin/su"]);
+        assert!(store.join("replaced/Flint-Linux-1.2--abc-/bin/su").is_file());
+        let _ = fs::remove_dir_all(&t);
+    }
 
     #[test]
     fn wipes_both_ends() {

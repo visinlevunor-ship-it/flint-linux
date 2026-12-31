@@ -108,6 +108,8 @@ try:
     q.sh("find /etc -name 'os-*' -type f | xargs grep -c '^ID=flint'", "1"); step("find | xargs grep")
     q.sh("echo D-$(date -d @0 -u +%Y-%m-%d)", "D-1970-01-01"); step("date")
     q.sh("echo P-$(readlink /bin/pkg) S-$(readlink /bin/sh) I-$(readlink /sbin/init)", "P-flint S-flint I-../bin/flint"); step("pkg, sh and init are links to flint")
+    q.sh("[ \"$(flint --version)\" = \"$(/usr/lib/flint/version-nolibc)\" ] && . /etc/os-release && [ \"$(/usr/lib/flint/version-nolibc -s)\" = $VERSION_ID ] && echo SAME-$VERSION_ID", f"SAME-{VERSION}")
+    step("every program and os-release show the same version")
     q.sh("/bin/id", "uid=0(root) gid=0(root) groups=0(root)"); step("id (root)")
     q.sh('echo "E-$HOME|$USER|$LOGNAME|$SHELL|$TERM"', "E-/root|root|root|/bin/sh|linux"); step("root environment")
     q.sh("/bin/ls -l /dev/ttyS0", "crw--w----"); step("tty handed to the user (mode 620)")
