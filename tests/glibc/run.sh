@@ -34,7 +34,13 @@ for name in "$@"; do
         bad=1
         echo "FAIL $name (- glibc, + Flint)"
         head -60 "$WORK/diff"
-        [ -z "${GITHUB_ACTIONS:-}" ] || echo "::error title=glibc $name::$(grep -v '^ ' "$WORK/diff" | cut -c1-260 | head -45 | sed 's/%/%25/g' | tr '\n' '~' | sed 's/~/%0A/g')"
+# Shown on the run's page, in pieces: one message holds 4 KB.
+        [ -z "${GITHUB_ACTIONS:-}" ] || grep -v '^ ' "$WORK/diff" | cut -c1-250 | split -C 3800 - "$WORK/part."
+        for part in "$WORK"/part.*; do
+            [ -f "$part" ] || continue
+            echo "::error title=glibc $name::$(sed 's/%/%25/g' "$part" | tr '\n' '~' | sed 's/~/%0A/g')"
+            rm "$part"
+        done
     fi
 done
 exit $bad

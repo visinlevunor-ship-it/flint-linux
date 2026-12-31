@@ -4,6 +4,7 @@
 Results that can be exact must be the same. The others may differ by a few units in the last
 place, because glibc's own are off by that much; Bessel functions by more, near their zeros."""
 import collections, sys
+from fractions import Fraction
 
 SIZES = {8: (24, 8), 16: (53, 11), 20: (64, 15), 32: (113, 15)}
 LOOSE = {"j0", "j1", "y0", "y1", "jn", "yn"}
@@ -28,6 +29,21 @@ def base(name):
             name = name[: -len(s)]
             break
     return name.replace("_r", "")
+
+
+def value(h):
+    """A finite number as a fraction."""
+    kind, neg, place, m, p, e = number(h)
+    return (-1) ** neg * Fraction(m + (1 << (p - 1) if e else 0)) * Fraction(2) ** (max(e, 1) - {24: 150, 53: 1075, 64: 16446, 113: 16495}[p])
+
+
+def near(name, xs, ys):
+    """glibc's cpow is only as good as its larger part allows."""
+    if base(name) != "cpow" or any(number(h)[0] != "number" for h in xs + ys):
+        return False
+    a, b = [value(h) for h in xs], [value(h) for h in ys]
+    size = max(map(abs, a + b))
+    return all(abs(p - q) <= size * 2000 / 2 ** SIZES[len(xs[0])][0] for p, q in zip(a, b))
 
 
 def differ(name, a, b):
@@ -66,11 +82,12 @@ for a, b in zip(real, flint):
         bad[name, "different line"].append((a, b))
         continue
     raw = False
+    results = [r[r.index("=") + 1 : -1] for r in (x, y)]
     for u, v in zip(x[x.index("=") + 1 : -1], y[y.index("=") + 1 : -1]):
         if raw and u != v:
             bad[name, "not the same bits"].append((a, b))
         elif not raw:
-            d = differ(name, u, v)
+            d = None if near(name, *results) else differ(name, u, v)
             if d:
                 bad[name, "ulp" if d.endswith("ulp") else d].append((a, b))
                 break
@@ -78,6 +95,10 @@ for a, b in zip(real, flint):
     if x[-1] != y[-1]:
         bad[name, f"errno {x[-1]}, not {y[-1]}"].append((a, b))
 print(f"{count} results compared, {sum(map(len, bad.values()))} differ")
-for (name, why), v in sorted(bad.items(), key=lambda i: -len(i[1])):
-    print(f"{name}: {why} ({len(v)})  {v[0][0]}  |  {v[0][1][v[0][1].index('='):]}")
+groups = collections.defaultdict(list)
+for (name, why), v in bad.items():
+    groups[base(name), why].append((name, v))
+for (name, why), v in sorted(groups.items(), key=lambda g: -sum(len(i[1]) for i in g[1])):
+    a, b = v[0][1][0]
+    print(f"{name}: {why} ({sum(len(i[1]) for i in v)} in {' '.join(i[0][len(name):] or 'double' for i in v)}) {a} | {b[b.index('=') + 2:]}")
 sys.exit(bool(bad) or len(real) != len(flint))

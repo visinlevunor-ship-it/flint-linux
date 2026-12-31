@@ -96,15 +96,17 @@ impl Real for X87 {
 /// Run a function with the current rounding mode, then report what went wrong as C does: in
 /// errno and in the floating-point flags.
 fn run<R>(f: &'static Fmt, work: impl FnOnce(&mut Ctx) -> R) -> R {
+    let e = fl::errno::get();
+    let (r, flags) = flagged(f, work);
+    let new = if flags & num::INVALID != 0 { 33 } else { 34 };
+    fl::errno::set(if flags & (num::INVALID | num::POLE | num::OVER | num::UNDER) != 0 { new } else { e });
+    r
+}
+/// The same without errno, which glibc's complex functions leave alone.
+fn flagged<R>(f: &'static Fmt, work: impl FnOnce(&mut Ctx) -> R) -> (R, u8) {
     let mut c = Ctx { f, mode: (super::math::fegetround() >> 10) as u8, flags: 0 };
     let r = work(&mut c);
     let has = |b: u8| c.flags & b != 0;
-    if has(num::INVALID) {
-        fl::errno::set(33);
-    }
-    if has(num::POLE | num::OVER | num::UNDER) {
-        fl::errno::set(34);
-    }
     let mut e = 0;
     for (bits, flag) in [(num::INVALID | num::QUIET_INVALID, 1), (num::POLE | num::QUIET_POLE, 4), (num::OVER, 8), (num::UNDER, 16), (num::INEXACT, 32)] {
         if has(bits) {
@@ -115,7 +117,7 @@ fn run<R>(f: &'static Fmt, work: impl FnOnce(&mut Ctx) -> R) -> R {
         // SAFETY: only sets flags.
         unsafe { super::math::feraiseexcept(e) };
     }
-    r
+    (r, c.flags)
 }
 
 fn one<T: Real>(f: fn(&mut Ctx, Num) -> Num, x: T) -> T {
@@ -145,11 +147,11 @@ fn complex_in<T: Real>(z: Complex<T>) -> Pair {
     [z.re.split(), z.im.split()]
 }
 fn complex<T: Real>(f: fn(&mut Ctx, Pair) -> Pair, z: Complex<T>) -> Complex<T> {
-    let [a, b] = run(T::F, |c| f(c, complex_in(z)));
+    let [a, b] = flagged(T::F, |c| f(c, complex_in(z))).0;
     Complex { re: T::join(a), im: T::join(b) }
 }
 fn complex_power<T: Real>(f: fn(&mut Ctx, Pair, Pair) -> Pair, z: Complex<T>, w: Complex<T>) -> Complex<T> {
-    let [a, b] = run(T::F, |c| f(c, complex_in(z), complex_in(w)));
+    let [a, b] = flagged(T::F, |c| f(c, complex_in(z), complex_in(w))).0;
     Complex { re: T::join(a), im: T::join(b) }
 }
 fn part<T: Real>(f: fn(&mut Ctx, Pair) -> Num, z: Complex<T>) -> T {
@@ -295,6 +297,7 @@ macro_rules! cpow {
     };
 }
 macro_rules! part {
+    // cabs sets errno, being hypot.
     ($f:path: $($k:tt $name:ident),*) => { $(part!(@$k $f, $name);)* };
     (@l $f:path, $name:ident) => { x87!($name, real, |a, r, _i, _j| { *r = part($f, *a.cast::<Complex<X87>>()) }); };
     (@$k:tt $f:path, $name:ident) => {
