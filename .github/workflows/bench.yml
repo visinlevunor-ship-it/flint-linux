@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2]
+        machine: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Get the kernels
@@ -25,7 +25,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends cpio qemu-system-x86 zstd
-          run=$(gh run list -w kernel.yml -b ci/kernel -s success -L 1 --json databaseId -q '.[0].databaseId')
+          run=$(gh run list -w kernel.yml -b ci/gravel-patches -s success -L 1 --json databaseId -q '.[0].databaseId')
           gh run download "$run" -n linux-gravel -D gravel
           # Zen, as Arch Linux builds it, checked against Arch's own list
           M=https://geo.mirror.pkgbuild.com/extra/os/x86_64
@@ -45,10 +45,4 @@ jobs:
           (cd root && mkdir dev && sudo mknod dev/console c 5 1 && find . | sudo cpio -o -H newc --quiet | gzip) > initrd
           sudo chmod 666 /dev/kvm; nproc; lscpu | grep 'Model name'
       - name: Compare
-        run: |
-          S=/sys/kernel/debug/sched
-          base="set:/sys/kernel/mm/transparent_hugepage/enabled=always set:/proc/sys/net/ipv4/tcp_congestion_control=cubic slack=1000"
-          python3 tests/kernels/bench.py 6 initrd zen=k/zen gravel=k/gravel "easy=k/gravel $base" \
-              "slice0.3=k/gravel $base set:$S/base_slice_ns=300000" \
-              "eager=k/gravel $base set:$S/base_slice_ns=300000 set:$S/features=NO_RUN_TO_PARITY" \
-              "hrtick=k/gravel $base set:$S/base_slice_ns=300000 set:$S/features=HRTICK" ubuntu=k/ubuntu
+        run: python3 tests/kernels/bench.py 9 initrd zen=k/zen gravel=k/gravel ubuntu=k/ubuntu
