@@ -399,7 +399,7 @@ fn bessel(c: &mut Ctx, n: i64, x: Num, second: bool) -> Num {
     }
     let flip = flip != (!second && x.neg && n & 1 == 1);
     if x.is_inf() {
-        return zero(!second && if c.f.p == 113 { odd_below } else { flip });
+        return zero(!second && if c.f.p == 113 { odd_below && !x.neg } else { flip });
     }
     if x.is_zero() {
         return if n == 0 { one(c.f) } else { zero(flip) };

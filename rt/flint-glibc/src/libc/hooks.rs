@@ -157,7 +157,7 @@ pub unsafe extern "C" fn printf_size(f: *mut FILE, info: *const Info, args: *con
     let (step, units) = if big { (1000.0, b" KMGTPEZY") } else { (1024.0, b" kmgtpezy") };
     let mut u = 0;
     if v.is_finite() {
-        while v.abs() >= step && u < units.len() - 1 {
+        while v >= step && u < units.len() - 1 {
             v /= step;
             u += 1;
         }
