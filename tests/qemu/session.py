@@ -16,6 +16,11 @@ KERNEL = os.environ.get("KERNEL") or sys.exit("set KERNEL to a Linux x86_64 kern
 INITRD = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "target", "flint-base.img")
 QEMU = os.environ.get("QEMU", "qemu-system-x86_64")
 SLOW = float(os.environ.get("SLOW", "1"))
+VERSION = open(os.path.join(ROOT, "VERSION")).read().strip()
+with open(os.path.join(ROOT, "crates", "flint-apps", "apps.txt")) as f:
+    APPS = [l.split()[1] for l in f if l.strip() and not l.startswith("#")]
+# The links named flint-*, plus flint-chkpwd, which is a binary of its own.
+FLINT_NAMED = sum(a.startswith("flint-") for a in APPS) + 1
 
 
 class Q:
@@ -83,7 +88,7 @@ def step(name):
 
 q = Q()
 try:
-    q.expect("Flint Linux 0.", 120); step("boot, init banner")
+    q.expect(f"Flint Linux {VERSION}", 120); step("boot, init banner")
     q.expect("login: ", 120); step("login prompt appears")
 
     q.send("root\n"); q.expect("Password: "); q.send("wrongpassword\n")
@@ -93,7 +98,7 @@ try:
 
     q.login("root", "flint", "root@flint:~# "); step("root logs in; sh prompt shows user, host and ~")
     q.sh("echo R-$((6*7))", "R-42"); step("shell arithmetic")
-    q.sh("echo B-$(flint --list | wc -l) L-$(ls /bin /sbin | grep -c '^flint-')", "B-76 L-2"); step("one flint binary, 76 programs, only flint-install and flint-update named flint-*")
+    q.sh("echo B-$(flint --list | wc -l) L-$(ls /bin /sbin | grep -c '^flint-')", f"B-{len(APPS)} L-{FLINT_NAMED}"); step(f"one flint binary, {len(APPS)} programs, {FLINT_NAMED} named flint-*")
     q.sh("echo X-$(ls -l /bin /sbin | grep -c busybox)", "X-0"); step("no busybox anywhere")
     q.sh("printf 'b 2\\na 1\\nc 3\\n' | sort | awk '{s+=$2; print $1} END {print s}' | sed 's/^/>/' | tr -d '\\n'; echo", ">a>b>c>6"); step("sort | awk | sed | tr pipeline")
     q.sh("find /etc -name 'os-*' -type f | xargs grep -c '^ID=flint'", "1"); step("find | xargs grep")
