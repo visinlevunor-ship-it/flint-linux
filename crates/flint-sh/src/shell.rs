@@ -1,20 +1,42 @@
 //! The shell: variables, command execution, redirections, pipelines, processes and jobs.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::CString;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::ast::{Command, Item, Redir, RedirKind, Simple};
+use flint_box::regex::{Regex, Syntax};
+
+use crate::ast::{Command, Cond, Item, Redir, RedirKind, Simple};
 use crate::builtins;
 use crate::glob;
 use crate::jobs::{JobState, Jobs};
-use crate::parser::{parse, ParseError};
+use crate::parser::{parse_with, ParseError};
 use crate::util::{errln, errno, strerror, write_fd};
 
 #[derive(Clone)]
 pub struct Var {
     pub value: String,
     pub exported: bool,
+}
+
+/// An indexed array; it may have holes.
+pub type Array = BTreeMap<usize, String>;
+
+/// What `local` hid: the name, and the variable and array it had outside the function.
+pub type Hidden = (String, Option<Var>, Option<Array>);
+
+/// Signals that arrived and have a trap, one bit each (signal 1 is bit 1).
+static PENDING: AtomicU64 = AtomicU64::new(0);
+
+extern "C" fn on_trapped(sig: libc::c_int) {
+    PENDING.fetch_or(1 << (sig as u32 & 63), Ordering::SeqCst);
+}
+
+/// The first trapped signal that is waiting for its trap to run.
+pub fn pending_signal() -> Option<i32> {
+    let p = PENDING.load(Ordering::SeqCst);
+    (p != 0).then(|| p.trailing_zeros() as i32)
 }
 
 /// Pending non-local control flow: `break`, `continue`, `return`, `exit`.
@@ -53,7 +75,18 @@ pub struct Shell {
     pub func_depth: u32,
     /// How many `while`/`until`/`for` loops are running (for `break` and `continue`).
     pub loop_depth: u32,
-    pub locals: Vec<Vec<(String, Option<Var>)>>,
+    pub locals: Vec<Vec<Hidden>>,
+    pub arrays: HashMap<String, Array>,
+    pub aliases: HashMap<String, String>,
+    /// Commands to run on a signal, or on exit (0). Empty: the signal is ignored.
+    pub traps: BTreeMap<i32, String>,
+    /// `set -e`, `-u`, `-x`, `-o pipefail`
+    pub errexit: bool,
+    pub nounset: bool,
+    pub xtrace: bool,
+    pub pipefail: bool,
+    /// Above 0 while a failure is being tested (`if`, `!`, `&&` ...), so `set -e` lets it pass.
+    pub tested: u32,
     pub pid: i32,
     /// Status of the last command substitution in the current simple command (`x=$(false)`).
     pub cmdsub_status: Option<i32>,
@@ -146,6 +179,14 @@ impl Shell {
             func_depth: 0,
             loop_depth: 0,
             locals: Vec::new(),
+            arrays: HashMap::new(),
+            aliases: HashMap::new(),
+            traps: BTreeMap::new(),
+            errexit: false,
+            nounset: false,
+            xtrace: false,
+            pipefail: false,
+            tested: 0,
             pid,
             cmdsub_status: None,
         };
@@ -165,6 +206,10 @@ impl Shell {
     }
 
     pub fn set(&mut self, name: &str, value: String) {
+        if let Some(a) = self.arrays.get_mut(name) {
+            a.insert(0, value);
+            return;
+        }
         match self.vars.get_mut(name) {
             Some(v) => v.value = value,
             None => {
@@ -178,7 +223,163 @@ impl Shell {
     }
 
     pub fn unset(&mut self, name: &str) {
+        if let Some((array, index)) = name.strip_suffix(']').and_then(|n| n.split_once('[')) {
+            if let Some(i) = self.array_index(array, index) {
+                if let Some(a) = self.arrays.get_mut(array) {
+                    a.remove(&i);
+                }
+            }
+            return;
+        }
         self.vars.remove(name);
+        self.arrays.remove(name);
+    }
+
+    /// The elements of an array; a plain variable counts as an array of one.
+    pub fn elements(&self, name: &str) -> Array {
+        match self.arrays.get(name) {
+            Some(a) => a.clone(),
+            None => self.get(name).map(|v| Array::from([(0, v.to_string())])).unwrap_or_default(),
+        }
+    }
+
+    /// Evaluate an array index; negative ones count from the end.
+    pub fn array_index(&mut self, name: &str, index: &str) -> Option<usize> {
+        let n: i64 = self.arith_value(index).parse().unwrap_or(0);
+        let end = self.elements(name).keys().next_back().map_or(0, |k| *k as i64 + 1);
+        let i = if n < 0 { n + end } else { n };
+        if i < 0 {
+            errln(&format!("{name}[{index}]: bad array index"));
+            self.cmdsub_status = Some(1);
+        }
+        usize::try_from(i).ok()
+    }
+
+    /// Do one assignment as the parser split it: `target` is `x`, `x+`, `x[index]` or
+    /// `x[index]+`; `raw` is the unexpanded value, `(...)` for a whole array.
+    pub fn assign(&mut self, target: &str, raw: &str) {
+        let (target, append) = match target.strip_suffix('+') {
+            Some(t) => (t, true),
+            None => (target, false),
+        };
+        if let Some((name, index)) = target.strip_suffix(']').and_then(|t| t.split_once('[')) {
+            let value = self.expand_one(raw);
+            let Some(i) = self.array_index(name, index) else { return };
+            let mut a = self.elements(name);
+            let old = if append { a.remove(&i).unwrap_or_default() } else { String::new() };
+            a.insert(i, old + &value);
+            self.vars.remove(name);
+            self.arrays.insert(name.to_string(), a);
+            return;
+        }
+        if let Some(list) = raw.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
+            let words = match crate::lexer::lex(list) {
+                Ok(l) => l.toks,
+                Err(_) => Vec::new(),
+            };
+            let mut a = if append { self.elements(target) } else { Array::new() };
+            let mut next = a.keys().next_back().map_or(0, |k| k + 1);
+            for t in words {
+                let w = match t {
+                    crate::lexer::Tok::Word(w) => w,
+                    crate::lexer::Tok::Newline => continue,
+                    _ => {
+                        errln(&format!("{target}: syntax error in array"));
+                        self.cmdsub_status = Some(1);
+                        return;
+                    }
+                };
+                if let Some((index, value)) = w.strip_prefix('[').and_then(|r| r.split_once("]=")) {
+                    let value = self.expand_one(value);
+                    let Some(i) = self.array_index(target, index) else { return };
+                    a.insert(i, value);
+                    next = i + 1;
+                } else {
+                    for v in self.expand_fields(&w) {
+                        a.insert(next, v);
+                        next += 1;
+                    }
+                }
+            }
+            self.vars.remove(target);
+            self.arrays.insert(target.to_string(), a);
+            return;
+        }
+        let value = self.expand_one(raw);
+        let old = if append { self.param(target).unwrap_or_default() } else { String::new() };
+        self.set(target, old + &value);
+    }
+
+    /// Hide a variable until the current function returns.
+    pub fn hide(&mut self, name: &str) {
+        let old = (name.to_string(), self.vars.remove(name), self.arrays.remove(name));
+        if let Some(frame) = self.locals.last_mut() {
+            frame.push(old);
+        }
+    }
+
+    // ------------------------------------------------------------ traps
+
+    /// Set the action for a signal (0: exit). `None` goes back to the default.
+    pub fn set_trap(&mut self, sig: i32, action: Option<String>) {
+        let handler = match &action {
+            Some(a) if a.is_empty() => libc::SIG_IGN,
+            Some(_) => on_trapped as *const () as usize,
+            None => libc::SIG_DFL,
+        };
+        match action {
+            Some(a) => self.traps.insert(sig, a),
+            None => self.traps.remove(&sig),
+        };
+        if sig == 0 {
+            return;
+        }
+        if self.interactive && handler == libc::SIG_DFL {
+            match sig {
+                libc::SIGINT => return crate::repl::catch_sigint(),
+                libc::SIGQUIT | libc::SIGTSTP | libc::SIGTTIN | libc::SIGTTOU => {
+                    // SAFETY: an interactive shell ignores these.
+                    unsafe { libc::signal(sig, libc::SIG_IGN) };
+                    return;
+                }
+                _ => {}
+            }
+        }
+        // SAFETY: the handler only touches an atomic. No SA_RESTART, so `wait` is interrupted.
+        unsafe {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = handler;
+            libc::sigemptyset(&mut sa.sa_mask);
+            libc::sigaction(sig, &sa, std::ptr::null_mut());
+        }
+    }
+
+    /// Run the traps of the signals that arrived. `$?` is kept.
+    pub fn run_traps(&mut self) {
+        while self.flow.is_none() {
+            let Some(sig) = pending_signal() else { return };
+            PENDING.fetch_and(!(1 << sig), Ordering::SeqCst);
+            if let Some(action) = self.traps.get(&sig).cloned() {
+                let status = self.last_status;
+                self.run_source(&action);
+                if self.flow.is_none() {
+                    self.last_status = status;
+                }
+            }
+        }
+    }
+
+    /// The shell is about to exit with `status`: run the EXIT trap, which may change it.
+    pub fn run_exit_trap(&mut self, status: i32) -> i32 {
+        let Some(action) = self.traps.remove(&0) else { return status };
+        self.flow = None;
+        self.last_status = status;
+        self.errexit = false;
+        self.run_source(&action);
+        match self.flow {
+            Some(Flow::Exit(n)) => n,
+            _ => status,
+        }
     }
 
     /// `KEY=VALUE` strings for exported variables, with `extra` overriding.
@@ -215,7 +416,7 @@ impl Shell {
     // ------------------------------------------------------------ running source
 
     pub fn run_source(&mut self, src: &str) -> i32 {
-        match parse(src) {
+        match parse_with(src, &self.aliases) {
             Ok(cmd) => self.exec(&cmd),
             Err(ParseError::Incomplete) => {
                 errln("syntax error: unexpected end of input");
@@ -233,14 +434,99 @@ impl Shell {
     pub fn exec(&mut self, cmd: &Command) -> i32 {
         let st = self.exec_inner(cmd);
         self.last_status = st;
+        if self.errexit && st != 0 && self.tested == 0 && self.flow.is_none() {
+            let counts = match cmd {
+                Command::Pipeline { negate, .. } => !negate,
+                Command::Simple(_) | Command::Subshell(_) | Command::Cond(_) => true,
+                _ => false,
+            };
+            if counts {
+                self.flow = Some(Flow::Exit(st));
+            }
+        }
+        if pending_signal().is_some() {
+            self.run_traps();
+        }
         st
+    }
+
+    /// Run a command whose failure is being tested, so `set -e` does not act on it.
+    fn exec_tested(&mut self, cmd: &Command) -> i32 {
+        self.tested += 1;
+        let st = self.exec(cmd);
+        self.tested -= 1;
+        st
+    }
+
+    fn cond(&mut self, c: &Cond) -> Result<bool, String> {
+        Ok(match c {
+            Cond::Or(a, b) => self.cond(a)? || self.cond(b)?,
+            Cond::And(a, b) => self.cond(a)? && self.cond(b)?,
+            Cond::Not(a) => !self.cond(a)?,
+            Cond::Word(w) => !self.expand_one(w).is_empty(),
+            Cond::Unary(op, w) => {
+                let v = self.expand_one(w);
+                if op == "-v" {
+                    self.param(&v).is_some() || self.arrays.contains_key(&v)
+                } else {
+                    crate::testcmd::evaluate(&[op.clone(), v])?
+                }
+            }
+            Cond::Binary(l, op, r) => {
+                let left = self.expand_one(l);
+                match op.as_str() {
+                    "=" | "==" | "!=" => {
+                        let pat = self.expand_pattern(r);
+                        glob::matches(&pat, &left) == (op != "!=")
+                    }
+                    "=~" => {
+                        // Quoted parts of the pattern match literally.
+                        let mut re = String::new();
+                        for (ch, quoted) in self.expand_pattern(r) {
+                            if quoted && ".[]{}()*+?^$|\\".contains(ch) {
+                                re.push('\\');
+                            }
+                            re.push(ch);
+                        }
+                        let re = Regex::new(&re, Syntax::Extended, false).map_err(|e| e.to_string())?;
+                        let text = left.as_bytes();
+                        let found = re.captures_at(text, 0);
+                        let groups = found.iter().flatten().map(|g| g.map_or(String::new(), |(a, b)| String::from_utf8_lossy(&text[a..b]).into_owned()));
+                        self.arrays.insert("BASH_REMATCH".into(), groups.enumerate().collect());
+                        found.is_some()
+                    }
+                    "<" => left < self.expand_one(r),
+                    ">" => left > self.expand_one(r),
+                    "-nt" | "-ot" | "-ef" => {
+                        let right = self.expand_one(r);
+                        crate::testcmd::evaluate(&[left, op.clone(), right])?
+                    }
+                    _ => {
+                        let a: i64 = self.arith_value(l).parse().unwrap_or(0);
+                        let b: i64 = self.arith_value(r).parse().unwrap_or(0);
+                        match op.as_str() {
+                            "-eq" => a == b,
+                            "-ne" => a != b,
+                            "-lt" => a < b,
+                            "-le" => a <= b,
+                            "-gt" => a > b,
+                            _ => a >= b,
+                        }
+                    }
+                }
+            }
+        })
     }
 
     fn exec_inner(&mut self, cmd: &Command) -> i32 {
         match cmd {
             Command::Simple(s) => self.exec_simple(s, false),
             Command::Pipeline { negate, stages } => {
-                let st = if stages.len() == 1 { self.exec(&stages[0]) } else { self.exec_pipeline(stages) };
+                let st = match stages.as_slice() {
+                    [one] if *negate => self.exec_tested(one),
+                    [one] => self.exec(one),
+                    _ => self.exec_pipeline(stages),
+                };
                 if *negate {
                     i32::from(st == 0)
                 } else {
@@ -248,13 +534,13 @@ impl Shell {
                 }
             }
             Command::AndOr(first, rest) => {
-                let mut st = self.exec(first);
-                for (is_and, c) in rest {
+                let mut st = if rest.is_empty() { self.exec(first) } else { self.exec_tested(first) };
+                for (i, (is_and, c)) in rest.iter().enumerate() {
                     if self.flow.is_some() {
                         break;
                     }
                     if (*is_and && st == 0) || (!*is_and && st != 0) {
-                        st = self.exec(c);
+                        st = if i + 1 == rest.len() { self.exec(c) } else { self.exec_tested(c) };
                     }
                 }
                 st
@@ -273,7 +559,7 @@ impl Shell {
             Command::Group(inner) => self.exec(inner),
             Command::If { arms, otherwise } => {
                 for (cond, body) in arms {
-                    let c = self.exec(cond);
+                    let c = self.exec_tested(cond);
                     if self.flow.is_some() {
                         return c;
                     }
@@ -290,7 +576,7 @@ impl Shell {
                 let mut st = 0;
                 self.loop_depth += 1;
                 loop {
-                    let c = self.exec(cond);
+                    let c = self.exec_tested(cond);
                     if self.flow.is_some() {
                         st = c;
                         break;
@@ -344,6 +630,16 @@ impl Shell {
                 0
             }
             Command::Redirected(inner, redirs) => self.with_redirs(redirs, |sh| sh.exec(inner)),
+            Command::Cond(c) => {
+                self.cmdsub_status = None;
+                match self.cond(c) {
+                    Ok(v) => i32::from(!v),
+                    Err(m) => {
+                        errln(&format!("[[: {m}"));
+                        2
+                    }
+                }
+            }
         }
     }
 
@@ -389,7 +685,15 @@ impl Shell {
     pub fn exec_simple(&mut self, s: &Simple, direct: bool) -> i32 {
         self.cmdsub_status = None;
         let mut argv: Vec<String> = Vec::new();
+        let mut arrays: Vec<(String, String)> = Vec::new();
         for w in &s.words {
+            if argv.first().is_some_and(|a| a == "local") {
+                if let Some((target, value)) = crate::parser::split_assignment(w).filter(|(_, v)| v.starts_with('(')) {
+                    argv.push(target.trim_end_matches('+').to_string());
+                    arrays.push((target, value));
+                    continue;
+                }
+            }
             argv.extend(self.expand_fields(w));
             if self.flow.is_some() {
                 return self.last_status;
@@ -397,14 +701,33 @@ impl Shell {
         }
         if argv.is_empty() {
             for (n, v) in &s.assigns {
-                let val = self.expand_one(v);
-                self.set(n, val);
+                self.assign(n, v);
+                if self.flow.is_some() {
+                    return self.last_status;
+                }
+                if self.xtrace {
+                    let shown = if v.starts_with('(') { v.clone() } else { self.param(n).unwrap_or_default() };
+                    write_fd(2, format!("+ {n}={shown}\n").as_bytes());
+                }
             }
             let st = self.with_redirs(&s.redirs, |_| 0);
             return if st != 0 { st } else { self.cmdsub_status.unwrap_or(0) };
         }
         let assigns: Vec<(String, String)> = s.assigns.iter().map(|(n, v)| (n.clone(), self.expand_one(v))).collect();
-        self.run_argv(&argv, &assigns, &s.redirs, direct, true)
+        if self.flow.is_some() {
+            return self.last_status; // ${x:?} or an unset variable under set -u
+        }
+        if self.xtrace {
+            let words = assigns.iter().map(|(n, v)| format!("{n}={v}")).chain(argv.iter().map(|a| builtins::shown(a)));
+            write_fd(2, format!("+ {}\n", words.collect::<Vec<_>>().join(" ")).as_bytes());
+        }
+        let st = self.run_argv(&argv, &assigns, &s.redirs, direct, true);
+        if st == 0 {
+            for (target, value) in &arrays {
+                self.assign(target, value);
+            }
+        }
+        st
     }
 
     /// Run an already expanded command: function, builtin, or external program.
@@ -453,14 +776,14 @@ impl Shell {
             self.flow = None;
             st = n;
         }
-        for (name, old) in self.locals.pop().unwrap_or_default().into_iter().rev() {
-            match old {
-                Some(v) => {
-                    self.vars.insert(name, v);
-                }
-                None => {
-                    self.vars.remove(&name);
-                }
+        for (name, var, array) in self.locals.pop().unwrap_or_default().into_iter().rev() {
+            self.vars.remove(&name);
+            self.arrays.remove(&name);
+            if let Some(v) = var {
+                self.vars.insert(name.clone(), v);
+            }
+            if let Some(a) = array {
+                self.arrays.insert(name, a);
             }
         }
         self.func_depth -= 1;
@@ -575,7 +898,15 @@ impl Shell {
                     Pgrp::Inherit => {}
                 }
                 for sig in [libc::SIGINT, libc::SIGQUIT, libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU, libc::SIGPIPE, libc::SIGCHLD] {
-                    libc::signal(sig, libc::SIG_DFL);
+                    if self.traps.get(&sig).map_or(true, |a| !a.is_empty()) {
+                        libc::signal(sig, libc::SIG_DFL);
+                    }
+                }
+                // A child starts without the shell's traps, but keeps ignoring what it ignored.
+                for (&sig, action) in &self.traps {
+                    if sig != 0 && !action.is_empty() {
+                        libc::signal(sig, libc::SIG_DFL);
+                    }
                 }
                 if stdin >= 0 && stdin != 0 {
                     libc::dup2(stdin, 0);
@@ -587,6 +918,8 @@ impl Shell {
                     libc::close(fd);
                 }
             }
+            self.traps.retain(|&sig, action| sig != 0 && action.is_empty());
+            PENDING.store(0, Ordering::SeqCst);
             self.interactive = false;
             self.jobs = Jobs::default();
             let st = body(self);
@@ -594,6 +927,7 @@ impl Shell {
                 Some(Flow::Exit(n)) => n,
                 _ => st,
             };
+            let st = self.run_exit_trap(st);
             // SAFETY: terminate the child without running the parent's cleanup.
             unsafe { libc::_exit(st & 0xff) };
         }
@@ -786,6 +1120,7 @@ impl Shell {
             unsafe { libc::tcsetpgrp(0, pgid) };
         }
         let mut last = 0;
+        let mut failed = 0; // the last failure in the pipeline, for pipefail
         let mut stopped: Option<(usize, i32)> = None;
         for (idx, &pid) in pids.iter().enumerate() {
             let mut st = 0;
@@ -804,6 +1139,9 @@ impl Shell {
             if libc::WIFSTOPPED(st) {
                 stopped = Some((idx, libc::WSTOPSIG(st)));
                 break;
+            }
+            if self.pipefail && decode_status(st) != 0 {
+                failed = decode_status(st);
             }
             if idx == pids.len() - 1 {
                 last = decode_status(st);
@@ -839,7 +1177,11 @@ impl Shell {
         if let Some(id) = job_id {
             self.jobs.remove(id);
         }
-        last
+        if last == 0 {
+            failed
+        } else {
+            last
+        }
     }
 
     /// Collect finished and stopped background jobs without blocking.
@@ -930,10 +1272,12 @@ impl Shell {
         String::from_utf8_lossy(&data).into_owned()
     }
 
-    pub fn exit_code(&self) -> i32 {
-        match self.flow {
+    /// The status to exit with, after the EXIT trap has run.
+    pub fn finish(&mut self) -> i32 {
+        let status = match self.flow {
             Some(Flow::Exit(n)) => n,
             _ => self.last_status,
-        }
+        };
+        self.run_exit_trap(status)
     }
 }

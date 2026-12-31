@@ -182,13 +182,32 @@ impl Shell {
             "!" => (self.last_bg != 0).then(|| self.last_bg.to_string()),
             "#" => Some(self.positional.len().to_string()),
             "0" => Some(self.arg0.clone()),
-            "-" => Some(String::new()),
+            "-" => Some([(self.errexit, 'e'), (self.nounset, 'u'), (self.xtrace, 'x'), (self.interactive, 'i')].iter().filter(|(on, _)| *on).map(|(_, c)| *c).collect()),
             _ if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) => {
                 let n: usize = name.parse().ok()?;
                 n.checked_sub(1).and_then(|i| self.positional.get(i)).cloned()
             }
-            _ => self.get(name).map(str::to_string),
+            _ => match self.arrays.get(name) {
+                Some(a) => a.get(&0).cloned(),
+                None => self.get(name).map(str::to_string),
+            },
         }
+    }
+
+    /// The value of `$name`; under `set -u` an unset one ends the script.
+    fn value_of(&mut self, name: &str) -> String {
+        let v = self.param(name);
+        if v.is_none() && self.nounset && name != "!" {
+            self.fail_unset(name);
+        }
+        v.unwrap_or_default()
+    }
+
+    fn fail_unset(&mut self, name: &str) {
+        errln(&format!("{name}: parameter not set"));
+        self.cmdsub_status = Some(1);
+        self.last_status = 1;
+        self.flow = Some(Flow::Exit(1));
     }
 
     /// Expand one word into fields of (char, quoted). With `split` false everything stays in
@@ -313,11 +332,11 @@ impl Shell {
                     j += 1;
                 }
                 let name: String = c[i + 1..j].iter().collect();
-                value = Value::One(self.param(&name).unwrap_or_default());
+                value = Value::One(self.value_of(&name));
                 next = j;
             }
             Some(ch) if ch.is_ascii_digit() => {
-                value = Value::One(self.param(&ch.to_string()).unwrap_or_default());
+                value = Value::One(self.value_of(&ch.to_string()));
                 next = i + 2;
             }
             Some(ch @ ('@' | '*')) => {
@@ -325,7 +344,7 @@ impl Shell {
                 next = i + 2;
             }
             Some(ch) if matches!(ch, '?' | '$' | '!' | '#' | '-') => {
-                value = Value::One(self.param(&ch.to_string()).unwrap_or_default());
+                value = Value::One(self.value_of(&ch.to_string()));
                 next = i + 2;
             }
             _ => {
@@ -376,7 +395,7 @@ impl Shell {
         }
     }
 
-    fn arith_value(&mut self, expr: &str) -> String {
+    pub fn arith_value(&mut self, expr: &str) -> String {
         let expanded = self.expand_one(expr);
         let result = arith::eval(&expanded, &mut |n| self.param(n).and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(0));
         match result {
@@ -395,8 +414,23 @@ impl Shell {
         if s == "#" {
             return Value::One(self.positional.len().to_string());
         }
+        // ${!a[@]}: the indexes in use
+        if let Some(name) = s.strip_prefix('!').and_then(|r| r.strip_suffix("[@]").or_else(|| r.strip_suffix("[*]"))) {
+            let items = self.elements(name).keys().map(usize::to_string).collect();
+            return Value::Many { items, star: s.ends_with("[*]") };
+        }
         if let Some(rest) = s.strip_prefix('#') {
             let (name, tail) = split_name(rest);
+            if let Some(index) = tail.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
+                let n = match index {
+                    "@" | "*" => self.elements(name).len(),
+                    _ => match self.array_index(name, index) {
+                        Some(i) => self.elements(name).get(&i).map_or(0, |v| v.chars().count()),
+                        None => 0,
+                    },
+                };
+                return Value::One(n.to_string());
+            }
             if !name.is_empty() && tail.is_empty() {
                 return Value::One(self.param(name).unwrap_or_default().chars().count().to_string());
             }
@@ -407,8 +441,42 @@ impl Shell {
             self.cmdsub_status = Some(1);
             return Value::One(String::new());
         }
-        let current = if name == "@" || name == "*" { Some(String::new()) } else { self.param(name) };
+        // ${a[index]...}
+        let mut target = name.to_string();
+        let mut element = None;
+        let mut rest = rest;
+        if rest.starts_with('[') && is_name_start(name.chars().next().unwrap_or(' ')) {
+            let c: Vec<char> = rest.chars().collect();
+            let mut depth = 0;
+            let close = c.iter().position(|&ch| {
+                depth += i32::from(ch == '[') - i32::from(ch == ']');
+                depth == 0
+            });
+            if let Some(close) = close {
+                let index: String = c[1..close].iter().collect();
+                rest = &rest[index.len() + 2..];
+                if index == "@" || index == "*" {
+                    let items: Vec<String> = self.elements(name).into_values().collect();
+                    if rest.is_empty() {
+                        return Value::Many { items, star: index == "*" };
+                    }
+                    element = Some((!items.is_empty()).then(|| items.join(" ")));
+                } else {
+                    let i = self.array_index(name, &index);
+                    element = Some(i.and_then(|i| self.elements(name).get(&i).cloned()));
+                }
+                target = format!("{name}[{index}]");
+            }
+        }
+        let current = match element {
+            Some(e) => e,
+            None if name == "@" || name == "*" => Some(String::new()),
+            None => self.param(name),
+        };
         if rest.is_empty() {
+            if current.is_none() && self.nounset {
+                self.fail_unset(&target);
+            }
             return match name {
                 "@" | "*" => Value::Many { items: self.positional.clone(), star: name == "*" },
                 _ => Value::One(current.unwrap_or_default()),
@@ -437,7 +505,7 @@ impl Shell {
             Some('=') => {
                 if unset_or_null {
                     let w = self.expand_one(&word);
-                    self.set(name, w.clone());
+                    self.assign(&target, &crate::builtins::quote(&w));
                     w
                 } else {
                     val

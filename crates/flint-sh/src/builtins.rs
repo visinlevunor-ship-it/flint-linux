@@ -42,13 +42,15 @@ pub fn lookup(name: &str) -> Option<Builtin> {
         "kill" => kill,
         "local" => local,
         "trap" => trap,
+        "alias" => alias,
+        "unalias" => unalias,
         _ => return None,
     })
 }
 
 /// Special builtins keep their `VAR=value` prefixes after they run.
 pub fn is_special(name: &str) -> bool {
-    matches!(name, ":" | "." | "source" | "break" | "continue" | "eval" | "exec" | "exit" | "export" | "return" | "set" | "shift" | "unset")
+    matches!(name, ":" | "." | "source" | "break" | "continue" | "eval" | "exec" | "exit" | "export" | "return" | "set" | "shift" | "trap" | "unset")
 }
 
 fn valid_name(s: &str) -> bool {
@@ -56,8 +58,18 @@ fn valid_name(s: &str) -> bool {
     c.next().is_some_and(|f| f.is_ascii_alphabetic() || f == '_') && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
 }
 
-fn quote(v: &str) -> String {
+pub fn quote(v: &str) -> String {
     format!("'{}'", v.replace('\'', "'\\''"))
+}
+
+/// A word as `set -x` shows it: quoted only when it has to be.
+pub fn shown(v: &str) -> String {
+    let plain = !v.is_empty() && v.chars().all(|c| c.is_alphanumeric() || "_-+=./,:@%^[]".contains(c));
+    if plain {
+        v.to_string()
+    } else {
+        quote(v)
+    }
 }
 
 // ---------------------------------------------------------------- output builtins
@@ -249,17 +261,65 @@ fn set(sh: &mut Shell, args: &[String]) -> i32 {
         return 0;
     }
     let mut i = 0;
-    // Options (-e, -u, +x, ...) are accepted and ignored for now.
-    while i < args.len() && args[i] != "--" && (args[i].starts_with('-') || args[i].starts_with('+')) && args[i].len() > 1 {
+    while let Some(a) = args.get(i) {
+        let on = match a.as_bytes() {
+            b"--" => break,
+            [b'-', _, ..] => true,
+            [b'+', _, ..] => false,
+            _ => break,
+        };
         i += 1;
+        for c in a[1..].chars() {
+            if c != 'o' {
+                if !set_flag(sh, c, on) {
+                    errln(&format!("set: {}{c}: invalid option", if on { '-' } else { '+' }));
+                    return 2;
+                }
+                continue;
+            }
+            let Some(name) = args.get(i) else {
+                for (name, on) in [("errexit", sh.errexit), ("nounset", sh.nounset), ("pipefail", sh.pipefail), ("xtrace", sh.xtrace)] {
+                    out(&format!("{name:<15} {}\n", if on { "on" } else { "off" }));
+                }
+                return 0;
+            };
+            i += 1;
+            if !set_option(sh, name, on) {
+                errln(&format!("set: {name}: invalid option name"));
+                return 2;
+            }
+        }
     }
-    if i < args.len() && args[i] == "--" {
-        i += 1;
-    }
-    if i < args.len() || args.iter().any(|a| a == "--") {
+    let dashes = args.get(i).is_some_and(|a| a == "--");
+    i += usize::from(dashes);
+    if i < args.len() || dashes {
         sh.positional = args[i..].to_vec();
     }
     0
+}
+
+/// `set -e` and friends. Letters other shells have but this one does nothing for are accepted.
+pub fn set_flag(sh: &mut Shell, c: char, on: bool) -> bool {
+    match c {
+        'e' => sh.errexit = on,
+        'u' => sh.nounset = on,
+        'x' => sh.xtrace = on,
+        'a' | 'b' | 'f' | 'h' | 'm' | 'n' | 'v' | 'C' | 'E' => {}
+        _ => return false,
+    }
+    true
+}
+
+pub fn set_option(sh: &mut Shell, name: &str, on: bool) -> bool {
+    match name {
+        "errexit" => sh.errexit = on,
+        "nounset" => sh.nounset = on,
+        "xtrace" => sh.xtrace = on,
+        "pipefail" => sh.pipefail = on,
+        "posix" => {}
+        _ => return false,
+    }
+    true
 }
 
 fn shift(sh: &mut Shell, args: &[String]) -> i32 {
@@ -286,7 +346,7 @@ fn local(sh: &mut Shell, args: &[String]) -> i32 {
         errln("local: can only be used in a function");
         return 1;
     }
-    for a in args {
+    for a in args.iter().filter(|a| *a != "-a") {
         let (name, value) = match a.split_once('=') {
             Some((n, v)) => (n, v.to_string()),
             None => (a.as_str(), String::new()),
@@ -295,11 +355,13 @@ fn local(sh: &mut Shell, args: &[String]) -> i32 {
             errln(&format!("local: '{a}': not a valid identifier"));
             return 1;
         }
-        let old = sh.vars.get(name).cloned();
-        if let Some(frame) = sh.locals.last_mut() {
-            frame.push((name.to_string(), old));
+        let exported = sh.vars.get(name).is_some_and(|v| v.exported);
+        sh.hide(name);
+        if exported {
+            sh.set_exported(name, value);
+        } else {
+            sh.set(name, value);
         }
-        sh.set(name, value);
     }
     0
 }
@@ -525,7 +587,9 @@ fn exec(sh: &mut Shell, args: &[String]) -> i32 {
 // ---------------------------------------------------------------- introspection
 
 fn describe(sh: &Shell, name: &str) -> Option<String> {
-    if sh.funcs.contains_key(name) {
+    if let Some(text) = sh.aliases.get(name) {
+        Some(format!("{name} is an alias for {text}"))
+    } else if sh.funcs.contains_key(name) {
         Some(format!("{name} is a function"))
     } else if lookup(name).is_some() {
         Some(format!("{name} is a shell builtin"))
@@ -554,7 +618,9 @@ fn command(sh: &mut Shell, args: &[String]) -> i32 {
         Some("-v") | Some("-V") => {
             let mut status = 0;
             for a in &args[1..] {
-                if sh.funcs.contains_key(a.as_str()) || lookup(a).is_some() {
+                if let Some(text) = sh.aliases.get(a) {
+                    out(&format!("alias {a}={}\n", quote(text)));
+                } else if sh.funcs.contains_key(a.as_str()) || lookup(a).is_some() {
                     out(&format!("{a}\n"));
                 } else if let Some(p) = sh.find_in_path(a) {
                     out(&format!("{p}\n"));
@@ -594,9 +660,89 @@ fn umask(_: &mut Shell, args: &[String]) -> i32 {
     }
 }
 
-fn trap(_: &mut Shell, _: &[String]) -> i32 {
-    errln("trap: not supported yet");
-    1
+/// The name `trap` and `kill -l` use for a signal.
+fn signal_label(sig: i32) -> String {
+    match sig {
+        0 => "EXIT".into(),
+        _ => SIGNALS.iter().find(|(_, n)| *n == sig).map_or_else(|| sig.to_string(), |(s, _)| s.to_string()),
+    }
+}
+
+fn trap(sh: &mut Shell, args: &[String]) -> i32 {
+    let args = if args.first().is_some_and(|a| a == "--") { &args[1..] } else { args };
+    if args.is_empty() || args == ["-p"] {
+        for (&sig, action) in &sh.traps {
+            out(&format!("trap -- {} {}\n", quote(action), signal_label(sig)));
+        }
+        return 0;
+    }
+    if args == ["-l"] {
+        out(&format!("{}\n", SIGNALS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(" ")));
+        return 0;
+    }
+    // `trap SIGNAL` and `trap - SIGNAL...` go back to the default.
+    let (action, signals) = if args.len() == 1 || args[0].parse::<i32>().is_ok() {
+        (None, args)
+    } else {
+        ((args[0] != "-").then(|| args[0].clone()), &args[1..])
+    };
+    let mut status = 0;
+    for s in signals {
+        let sig = if s.eq_ignore_ascii_case("EXIT") { Some(0) } else { parse_signal(s) };
+        match sig {
+            Some(n) if n != libc::SIGKILL && n != libc::SIGSTOP && n < 64 => sh.set_trap(n, action.clone()),
+            _ => {
+                errln(&format!("trap: {s}: bad signal"));
+                status = 1;
+            }
+        }
+    }
+    status
+}
+
+fn alias(sh: &mut Shell, args: &[String]) -> i32 {
+    if args.is_empty() {
+        let sorted: BTreeMap<_, _> = sh.aliases.iter().collect();
+        for (name, text) in sorted {
+            out(&format!("alias {name}={}\n", quote(text)));
+        }
+        return 0;
+    }
+    let mut status = 0;
+    for a in args {
+        match a.split_once('=') {
+            Some((name, text)) if !name.is_empty() && !name.contains(|c: char| c.is_whitespace() || "'\"\\$`/&|;()<>".contains(c)) => {
+                sh.aliases.insert(name.to_string(), text.to_string());
+            }
+            Some((name, _)) => {
+                errln(&format!("alias: '{name}': invalid alias name"));
+                status = 1;
+            }
+            None => match sh.aliases.get(a) {
+                Some(text) => out(&format!("alias {a}={}\n", quote(text))),
+                None => {
+                    errln(&format!("alias: {a}: not found"));
+                    status = 1;
+                }
+            },
+        }
+    }
+    status
+}
+
+fn unalias(sh: &mut Shell, args: &[String]) -> i32 {
+    if args == ["-a"] {
+        sh.aliases.clear();
+        return 0;
+    }
+    let mut status = 0;
+    for a in args {
+        if sh.aliases.remove(a).is_none() {
+            errln(&format!("unalias: {a}: not found"));
+            status = 1;
+        }
+    }
+    status
 }
 
 // ---------------------------------------------------------------- jobs and signals
@@ -662,6 +808,9 @@ fn wait_pid(pid: i32) -> i32 {
         // SAFETY: `st` is a valid out pointer.
         let r = unsafe { libc::waitpid(pid, &mut st, 0) };
         if r == -1 && crate::util::errno() == libc::EINTR {
+            if let Some(sig) = crate::shell::pending_signal() {
+                return 128 + sig; // a trapped signal ends `wait`; its trap runs next
+            }
             continue;
         }
         if r == -1 {
@@ -675,7 +824,10 @@ fn wait(sh: &mut Shell, args: &[String]) -> i32 {
     if args.is_empty() {
         let pids: Vec<i32> = sh.jobs.list.iter().flat_map(|j| j.pids.clone()).collect();
         for p in pids {
-            wait_pid(p);
+            let st = wait_pid(p);
+            if crate::shell::pending_signal().is_some() {
+                return st;
+            }
         }
         sh.jobs.list.clear();
         return 0;
@@ -690,6 +842,9 @@ fn wait(sh: &mut Shell, args: &[String]) -> i32 {
         match pid {
             Some(p) => {
                 status = wait_pid(p);
+                if crate::shell::pending_signal().is_some() {
+                    return status;
+                }
                 if let Some(j) = sh.jobs.job_of_pid(p) {
                     let id = j.id;
                     sh.jobs.remove(id);

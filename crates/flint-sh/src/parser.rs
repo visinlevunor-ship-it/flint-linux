@@ -1,9 +1,10 @@
 //! Recursive-descent parser: tokens to [`Command`].
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::ast::{Command, Item, Redir, RedirKind, Simple};
-use crate::lexer::{lex, LexError, Tok};
+use crate::ast::{Command, Cond, Item, Redir, RedirKind, Simple};
+use crate::lexer::{lex, CondTok, LexError, Tok};
 
 #[derive(Debug, PartialEq)]
 pub enum ParseError {
@@ -23,9 +24,15 @@ impl From<LexError> for ParseError {
 
 const RESERVED: [&str; 14] = ["if", "then", "elif", "else", "fi", "while", "until", "do", "done", "for", "case", "esac", "in", "}"];
 
+#[cfg(test)]
 pub fn parse(src: &str) -> Result<Command, ParseError> {
+    parse_with(src, &HashMap::new())
+}
+
+/// Parse `src`, replacing aliases where a command name is expected.
+pub fn parse_with(src: &str, aliases: &HashMap<String, String>) -> Result<Command, ParseError> {
     let lexed = lex(src)?;
-    let mut p = Parser { t: lexed.toks, p: 0, bodies: lexed.heredocs };
+    let mut p = Parser { t: lexed.toks, p: 0, bodies: lexed.heredocs, aliases, active: Vec::new(), next_too: None };
     let list = p.list(&[])?;
     match p.peek() {
         None => Ok(list),
@@ -52,6 +59,7 @@ fn describe(t: &Tok) -> String {
         Tok::GreatAnd => "'>&'".into(),
         Tok::HereDoc { .. } => "'<<'".into(),
         Tok::Newline => "newline".into(),
+        Tok::Cond(_) => "'[['".into(),
     }
 }
 
@@ -60,20 +68,63 @@ fn is_name(s: &str) -> bool {
     c.next().is_some_and(|f| f.is_ascii_alphabetic() || f == '_') && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
 }
 
-/// `NAME=value` with an unquoted name.
-fn split_assignment(w: &str) -> Option<(String, String)> {
-    let eq = w.find('=')?;
-    let name = &w[..eq];
-    is_name(name).then(|| (name.to_string(), w[eq + 1..].to_string()))
+/// `NAME=value`, `NAME+=value`, `NAME[index]=value` or `NAME=(values)`, with an unquoted name.
+/// The left side keeps its `+` and `[index]`; [`crate::shell::Shell::assign`] reads them.
+pub fn split_assignment(w: &str) -> Option<(String, String)> {
+    let name_end = w.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(w.len());
+    if !is_name(&w[..name_end]) {
+        return None;
+    }
+    let mut end = name_end;
+    if w[end..].starts_with('[') {
+        let close = end + w[end..].find("]=").or_else(|| w[end..].find("]+="))?;
+        end = close + 1;
+    }
+    if w[end..].starts_with('+') {
+        end += 1;
+    }
+    let value = w[end..].strip_prefix('=')?;
+    Some((w[..end].to_string(), value.to_string()))
 }
 
-struct Parser {
+struct Parser<'a> {
     t: Vec<Tok>,
     p: usize,
     bodies: Vec<String>,
+    aliases: &'a HashMap<String, String>,
+    /// Aliases being replaced, with the number of tokens left when each one's text ends:
+    /// an alias is not replaced again inside its own text.
+    active: Vec<(String, usize)>,
+    /// An alias ending in a blank makes the word after it an alias candidate too (counted in
+    /// tokens left).
+    next_too: Option<usize>,
 }
 
-impl Parser {
+impl Parser<'_> {
+    /// Replace the word at the current position if it is an alias.
+    fn expand_alias(&mut self) -> Result<(), ParseError> {
+        loop {
+            let left = self.t.len() - self.p;
+            self.active.retain(|(_, end)| left > *end);
+            let Some(Tok::Word(w)) = self.peek() else { return Ok(()) };
+            let Some(text) = self.aliases.get(w) else { return Ok(()) };
+            let defines_function = matches!(self.peek_at(1), Some(Tok::LParen)) && matches!(self.peek_at(2), Some(Tok::RParen));
+            if defines_function || self.active.iter().any(|(n, _)| n == w) {
+                return Ok(());
+            }
+            let name = w.clone();
+            let toks = lex(text)?.toks;
+            if toks.iter().any(|t| matches!(t, Tok::HereDoc { .. })) {
+                return Err(ParseError::Syntax(format!("alias {name}: here-documents are not supported")));
+            }
+            if text.ends_with([' ', '\t']) {
+                self.next_too = Some(left - 1);
+            }
+            self.active.push((name, left - 1));
+            self.t.splice(self.p..=self.p, toks);
+        }
+    }
+
     fn peek(&self) -> Option<&Tok> {
         self.t.get(self.p)
     }
@@ -226,6 +277,7 @@ impl Parser {
     }
 
     fn command(&mut self) -> Result<Command, ParseError> {
+        self.expand_alias()?;
         match self.peek() {
             None => return Err(ParseError::Incomplete),
             Some(Tok::LParen) => {
@@ -238,6 +290,15 @@ impl Parser {
                 }
                 let cmd = Command::Subshell(Box::new(body));
                 return self.trailing_redirects(cmd);
+            }
+            Some(Tok::Cond(toks)) => {
+                let mut c = CondParser { t: toks.clone(), p: 0 };
+                self.p += 1;
+                let e = c.or()?;
+                if let Some(t) = c.t.get(c.p) {
+                    return Err(c.unexpected(Some(t)));
+                }
+                return self.trailing_redirects(Command::Cond(e));
             }
             Some(Tok::Word(w)) => {
                 let w = w.clone();
@@ -270,6 +331,10 @@ impl Parser {
     fn simple(&mut self) -> Result<Command, ParseError> {
         let mut s = Simple::default();
         loop {
+            if self.next_too == Some(self.t.len() - self.p) || (s.words.is_empty() && !s.assigns.is_empty()) {
+                self.next_too = None;
+                self.expand_alias()?;
+            }
             match self.peek() {
                 Some(Tok::Word(w)) => {
                     let w = w.clone();
@@ -417,6 +482,82 @@ impl Parser {
             arms.push((pats, body));
         }
         Ok(Command::Case { word, arms })
+    }
+}
+
+/// Parses the tokens between `[[` and `]]`.
+struct CondParser {
+    t: Vec<CondTok>,
+    p: usize,
+}
+
+impl CondParser {
+    fn op(&mut self, op: &str) -> bool {
+        let hit = matches!(self.t.get(self.p), Some(CondTok::Op(o)) if *o == op);
+        self.p += usize::from(hit);
+        hit
+    }
+
+    fn unexpected(&self, t: Option<&CondTok>) -> ParseError {
+        ParseError::Syntax(match t {
+            Some(CondTok::Word(w)) => format!("unexpected '{w}' inside [[ ]]"),
+            Some(CondTok::Op(o)) => format!("unexpected '{o}' inside [[ ]]"),
+            None => "unexpected ']]'".into(),
+        })
+    }
+
+    fn or(&mut self) -> Result<Cond, ParseError> {
+        let mut e = self.and()?;
+        while self.op("||") {
+            e = Cond::Or(Box::new(e), Box::new(self.and()?));
+        }
+        Ok(e)
+    }
+
+    fn and(&mut self) -> Result<Cond, ParseError> {
+        let mut e = self.not()?;
+        while self.op("&&") {
+            e = Cond::And(Box::new(e), Box::new(self.not()?));
+        }
+        Ok(e)
+    }
+
+    fn not(&mut self) -> Result<Cond, ParseError> {
+        if self.op("(") {
+            let e = self.or()?;
+            return if self.op(")") { Ok(e) } else { Err(self.unexpected(self.t.get(self.p))) };
+        }
+        let first = self.word()?;
+        if first == "!" && self.p < self.t.len() {
+            return Ok(Cond::Not(Box::new(self.not()?)));
+        }
+        let unary = first.len() == 2 && first.starts_with('-') && first.as_bytes()[1].is_ascii_alphabetic();
+        if unary && matches!(self.t.get(self.p), Some(CondTok::Word(_))) {
+            return Ok(Cond::Unary(first, self.word()?));
+        }
+        let op = match self.t.get(self.p) {
+            Some(CondTok::Op(o @ ("<" | ">"))) => (*o).to_string(),
+            Some(CondTok::Word(w)) => {
+                let known = ["=", "==", "!=", "=~", "-eq", "-ne", "-lt", "-le", "-gt", "-ge", "-nt", "-ot", "-ef"];
+                if !known.contains(&w.as_str()) {
+                    return Err(self.unexpected(self.t.get(self.p)));
+                }
+                w.clone()
+            }
+            _ => return Ok(Cond::Word(first)),
+        };
+        self.p += 1;
+        Ok(Cond::Binary(first, op, self.word()?))
+    }
+
+    fn word(&mut self) -> Result<String, ParseError> {
+        match self.t.get(self.p) {
+            Some(CondTok::Word(w)) => {
+                self.p += 1;
+                Ok(w.clone())
+            }
+            t => Err(self.unexpected(t)),
+        }
     }
 }
 
