@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use crate::netlink::{self, Builder, Socket, NLM_F_CREATE, NLM_F_DUMP, NLM_F_REPLACE};
@@ -17,6 +17,8 @@ const RTM_DELROUTE: u16 = 25;
 const RTM_GETROUTE: u16 = 26;
 
 pub const RTMGRP_LINK: u32 = 1;
+const RTNLGRP_ND_USEROPT: u32 = 20;
+const RTM_NEWNDUSEROPT: u16 = 68;
 
 const IFLA_ADDRESS: u16 = 1;
 const IFLA_IFNAME: u16 = 3;
@@ -128,6 +130,34 @@ impl Rtnl {
         }
     }
 
+    /// A socket that receives what routers announce besides addresses, such as DNS servers.
+    pub fn router_options() -> io::Result<Rtnl> {
+        let r = Rtnl::open()?;
+        r.sock.join(RTNLGRP_ND_USEROPT)?;
+        Ok(r)
+    }
+
+    /// Wait for announcements on a [`Rtnl::router_options`] socket.
+    pub fn next_dns(&self) -> io::Result<Vec<RouterDns>> {
+        Ok(self.sock.recv(None)?.iter().filter(|m| m.ty == RTM_NEWNDUSEROPT).filter_map(|m| parse_router_dns(&m.payload)).collect())
+    }
+
+    /// IPv6 addresses: (interface index, address, prefix length, scope).
+    pub fn addresses6(&mut self) -> io::Result<Vec<(u32, Ipv6Addr, u8, u8)>> {
+        let mut header = Self::ifaddrmsg(0, 0);
+        header[0] = libc::AF_INET6 as u8;
+        let msgs = self.sock.request(RTM_GETADDR, NLM_F_DUMP, &header)?;
+        let mut out = Vec::new();
+        for m in msgs.iter().filter(|m| m.ty == RTM_NEWADDR && m.payload.len() >= 8 && m.payload[0] == libc::AF_INET6 as u8) {
+            let index = u32::from_ne_bytes(m.payload[4..8].try_into().unwrap());
+            let a = netlink::attrs(&m.payload[8..]);
+            if let Some(ip) = netlink::find(&a, IFA_ADDRESS).and_then(|v| <[u8; 16]>::try_from(v).ok()) {
+                out.push((index, Ipv6Addr::from(ip), m.payload[1], m.payload[3]));
+            }
+        }
+        Ok(out)
+    }
+
     pub fn links(&mut self) -> io::Result<Vec<Link>> {
         let msgs = self.sock.request(RTM_GETLINK, NLM_F_DUMP, &ifinfomsg(0, 0, 0))?;
         let mut v: Vec<Link> = msgs.iter().filter(|m| m.ty == RTM_NEWLINK).filter_map(|m| parse_link(&m.payload)).collect();
@@ -232,6 +262,30 @@ impl Rtnl {
     }
 }
 
+/// DNS servers a router announced (RFC 8106).
+#[derive(Debug, PartialEq, Eq)]
+pub struct RouterDns {
+    pub index: u32,
+    /// Seconds; 0 withdraws the servers.
+    pub lifetime: u32,
+    pub servers: Vec<Ipv6Addr>,
+}
+
+/// From the kernel's `struct nduseroptmsg` (16 bytes) and the option after it.
+fn parse_router_dns(m: &[u8]) -> Option<RouterDns> {
+    let o = m.get(16..)?;
+    let len = usize::from(*o.get(1)?) * 8;
+    // An IPv6 router announcement (ICMPv6 type 134) with a "recursive DNS server" option (25).
+    if m[0] != libc::AF_INET6 as u8 || m[8] != 134 || o[0] != 25 || len < 24 || len > o.len() {
+        return None;
+    }
+    Some(RouterDns {
+        index: u32::from_ne_bytes(m[4..8].try_into().ok()?),
+        lifetime: u32::from_be_bytes(o[4..8].try_into().ok()?),
+        servers: o[8..len].chunks_exact(16).filter_map(|c| <[u8; 16]>::try_from(c).ok()).map(Ipv6Addr::from).collect(),
+    })
+}
+
 /// Netmask to prefix length (255.255.255.0 -> 24). Non-contiguous masks count their ones.
 pub fn prefix_len(mask: Ipv4Addr) -> u8 {
     u32::from(mask).count_ones() as u8
@@ -240,6 +294,23 @@ pub fn prefix_len(mask: Ipv4Addr) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dns_from_a_router() {
+        let mut m = vec![0u8; 16];
+        m[0] = libc::AF_INET6 as u8;
+        m[4..8].copy_from_slice(&3u32.to_ne_bytes());
+        m[8] = 134;
+        m.extend([25, 5, 0, 0, 0, 0, 2, 88]);
+        let (a, b): (Ipv6Addr, Ipv6Addr) = ("2001:db8::53".parse().unwrap(), "fe80::1".parse().unwrap());
+        m.extend(a.octets());
+        m.extend(b.octets());
+        assert_eq!(parse_router_dns(&m), Some(RouterDns { index: 3, lifetime: 600, servers: vec![a, b] }));
+        assert_eq!(parse_router_dns(&m[..40]), None, "cut short");
+        m[16] = 31;
+        assert_eq!(parse_router_dns(&m), None, "search domains, not servers");
+        assert_eq!(parse_router_dns(&[]), None);
+    }
 
     #[test]
     fn link_parsing() {

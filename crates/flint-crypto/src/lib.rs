@@ -9,6 +9,7 @@ pub mod aes;
 pub mod curve25519;
 pub mod gcm;
 pub mod hkdf;
+pub mod p256;
 pub mod sha512;
 
 pub use flint_auth::hmac::hmac_sha256;

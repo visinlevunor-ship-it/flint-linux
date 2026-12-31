@@ -1,12 +1,13 @@
 #!/bin/sh
-# Download the Linux kernel, its modules and the device firmware Flint uses (Ubuntu's
+# Download the Linux kernel, its modules, device firmware and time zones Flint uses (Ubuntu's
 # packages: a well-tested kernel with drivers for nearly every PC), check them against
 # known SHA-256 sums and unpack them.
 #
 #   image/fetch-kernel.sh [DIR]      (default build/linux)
 #
 # Afterwards DIR/kernel holds boot/vmlinuz-VERSION and lib/modules/VERSION, and
-# DIR/firmware/lib/firmware the firmware. image/build-disk.sh reads both.
+# DIR/firmware/lib/firmware the firmware (image/build-disk.sh reads both), and DIR/tzdata the
+# time zones (image/build-initramfs.sh).
 #
 # Needs: fetch, curl or wget; sha256 or sha256sum; tar that reads .deb/.tar.zst
 # (FreeBSD's bsdtar does; elsewhere ar + GNU tar with zstd).
@@ -37,6 +38,9 @@ f333f7c1525949720b87e67dfee80e129ffff33d61fa97050428cd720392563c pool/main/l/lin
 93b11d4f7d086727f6d0fa980c4ee8439dbad50305e8958ca3f71be272f64833 pool/main/l/linux-firmware-realtek/linux-firmware-realtek_20240318.git3b128b60-0ubuntu3.1_all.deb firmware
 483283a91ab5bfad4bcd7a52496e09cba77dbed09afe996028285d08fc68bf5e pool/main/l/linux-firmware-amd-graphics/linux-firmware-amd-graphics_20261124.git9a364ea4-0ubuntu1_all.deb firmware
 f417c24bcf4d0e8d2f4a4d696ab14f8bffa8ffc9870b31f3d63aea0b73cdfa8b pool/main/l/linux-firmware-intel-graphics/linux-firmware-intel-graphics_20261110.git69e51bb2-0ubuntu1_all.deb firmware
+255fba3008630bcefee8d87931f6b55b36752a1d5c37a7f793ea76a4121190ae pool/main/l/linux-firmware-nvidia-graphics/linux-firmware-nvidia-graphics_20240318.git3b128b60-0ubuntu3.1_all.deb firmware
+9cc84a9e92631b1d6b5ac4e3075dc6dfff4d13141fdbad0057f3a5c93ec0a4f6 pool/main/f/firmware-sof/firmware-sof-signed_2023.12.1-1ubuntu1.11_all.deb firmware
+9e6592d18ebbe2ac04f931089bb1d01836fc9702eb2514e3ad4a65eac5b50ca3 pool/main/t/tzdata/tzdata_2026f-0ubuntu0.24.04.1_all.deb tzdata
 "
 
 # A stalled connection counts as failed, so the other mirror gets its turn.
@@ -100,7 +104,7 @@ echo "$PACKAGES" | while read -r sum path where; do
     fi
 done
 
-rm -rf "$DIR/kernel" "$DIR/firmware"
+rm -rf "$DIR/kernel" "$DIR/firmware" "$DIR/tzdata"
 echo "$PACKAGES" | while read -r sum path where; do
     [ -n "$sum" ] || continue
     unpack_deb "$DIR/debs/$(basename "$path")" "$DIR/$where"

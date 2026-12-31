@@ -21,6 +21,8 @@ pub struct Config {
     pub skip: Vec<String>,
     /// Firmware files to include besides what modules declare (glob patterns).
     pub firmware: Vec<String>,
+    /// ... and firmware to leave out even if a module declares it (glob patterns).
+    pub nofirmware: Vec<String>,
     /// Modules needed before the boot partition is mounted, by prefix (with what they need).
     pub early: Vec<String>,
 }
@@ -39,8 +41,9 @@ impl Config {
                 "module" => c.include.push(v),
                 "skip" => c.skip.push(v),
                 "firmware" => c.firmware.push(v),
+                "nofirmware" => c.nofirmware.push(v),
                 "early" => c.early.push(v),
-                _ => return Err(format!("line {}: unknown key '{k}' (module, skip, firmware or early)", n + 1)),
+                _ => return Err(format!("line {}: unknown key '{k}' (module, skip, firmware, nofirmware or early)", n + 1)),
             }
         }
         Ok(c)
@@ -92,7 +95,8 @@ fn read_maybe_compressed(path: &Path) -> io::Result<Vec<u8>> {
     }
 }
 
-/// All files and symlinks under `root`, as paths relative to it.
+/// All files and symlinks under `root`, as paths relative to it. A symlink to a directory
+/// counts as a directory with the same files.
 fn walk(root: &Path) -> io::Result<Vec<(String, bool)>> {
     let mut out = Vec::new();
     let mut stack = vec![PathBuf::new()];
@@ -102,7 +106,7 @@ fn walk(root: &Path) -> io::Result<Vec<(String, bool)>> {
             let r = rel.join(e.file_name());
             let ft = e.file_type()?;
             let rs = r.to_string_lossy().into_owned();
-            if ft.is_dir() {
+            if ft.is_dir() || ft.is_symlink() && root.join(&r).is_dir() {
                 stack.push(r);
             } else {
                 out.push((rs, ft.is_symlink()));
@@ -147,6 +151,11 @@ pub struct Selection {
 fn matches_prefix(rel: &str, prefixes: &[String]) -> bool {
     let r = rel.strip_prefix("kernel/").unwrap_or(rel);
     prefixes.iter().any(|p| r.starts_with(p.as_str()))
+}
+
+/// The firmware names to look for, without the ones the config leaves out.
+pub fn wanted_firmware(wanted: &BTreeSet<String>, cfg: &Config) -> BTreeSet<String> {
+    wanted.iter().filter(|w| !cfg.nofirmware.iter().any(|p| glob(p, w))).cloned().collect()
 }
 
 pub fn select_modules(moddir: &Path, version: &str, cfg: &Config) -> Result<Selection, String> {
@@ -408,20 +417,39 @@ pub fn write_modules_tree(moddir: &Path, sel: &Selection, out: &Path) -> Result<
     Ok(total)
 }
 
-/// The firmware as files under `out`. Symlinks become copies of what they point at (the
-/// boot partition is FAT, which has no symlinks). Names that differ only in case would be
-/// the same file on FAT: the first one wins. Returns bytes.
+/// Smaller duplicates are simply copied: a link costs about 1 KiB of RAM at run time.
+const WORTH_LINKING: usize = 64 * 1024;
+
+/// The firmware as files under `out`. The boot partition is FAT, which has no symlinks, so
+/// small ones become copies of what they point at. Bigger files with the same contents are
+/// stored once, and `out/LINKS` lists their other names ("NAME TARGET" lines), which
+/// `modload --attach` turns into symlinks in RAM. Names that differ only in case would be the
+/// same file on FAT: the first one wins. Returns bytes.
 pub fn write_firmware_tree(fw_root: &Path, files: &BTreeSet<String>, out: &Path) -> Result<u64, String> {
     let mut total = 0u64;
     let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut stored: BTreeMap<[u8; 32], &String> = BTreeMap::new();
+    let mut links = String::new();
     for rel in files {
         if !seen.insert(rel.to_lowercase()) {
             continue;
         }
         let p = fw_root.join(rel);
         let data = fs::read(&p).map_err(|e| format!("{rel}: {e}"))?;
+        if data.len() >= WORTH_LINKING && !rel.contains(char::is_whitespace) {
+            let mut h = flint_auth::sha256::Sha256::new();
+            h.update(&data);
+            let first = *stored.entry(h.finalize()).or_insert(rel);
+            if first != rel {
+                links.push_str(&format!("{rel} {first}\n"));
+                continue;
+            }
+        }
         total += data.len() as u64;
         write_file(&out.join(rel), &data)?;
+    }
+    if !links.is_empty() {
+        write_file(&out.join("LINKS"), links.as_bytes())?;
     }
     Ok(total)
 }
@@ -471,10 +499,12 @@ mod tests {
 
     #[test]
     fn config_file() {
-        let c = Config::parse("# x\nmodule drivers/net/\nskip drivers/net/can/  # no CAN\nfirmware brcm/brcmfmac*\n").unwrap();
+        let c = Config::parse("# x\nmodule drivers/net/\nskip drivers/net/can/  # no CAN\nfirmware brcm/brcmfmac*\nnofirmware nvidia/*-535.bin\n").unwrap();
         assert_eq!(c.include, ["drivers/net/"]);
         assert_eq!(c.skip, ["drivers/net/can/"]);
         assert_eq!(c.firmware, ["brcm/brcmfmac*"]);
+        let w: BTreeSet<String> = ["nvidia/a/gsp-535.bin", "nvidia/a/gsp-570.bin"].map(String::from).into();
+        assert_eq!(wanted_firmware(&w, &c).into_iter().collect::<Vec<_>>(), ["nvidia/a/gsp-570.bin"]);
         assert!(Config::parse("bogus x\n").is_err());
         assert!(Config::parse("module\n").is_err());
     }
@@ -505,7 +535,8 @@ mod tests {
         for v in ["72", "77", "99"] {
             symlink(format!("intel/iwlwifi/iwlwifi-cc-a0-{v}.ucode.zst"), d.join(format!("iwlwifi-cc-a0-{v}.ucode.zst"))).unwrap();
         }
-        let wanted: BTreeSet<String> = ["iwlwifi-cc-a0-89.ucode", "ath11k/QCA6390/hw2.0/*", "nothere-1.bin", "brcm/brcmfmac4356-pcie.bin"].iter().map(|s| s.to_string()).collect();
+        symlink("QCA6390", d.join("ath11k/QCA6391")).unwrap();
+        let wanted: BTreeSet<String> = ["iwlwifi-cc-a0-89.ucode", "ath11k/QCA6391/hw2.0/m3.bin", "ath11k/QCA6390/hw2.0/*", "nothere-1.bin", "brcm/brcmfmac4356-pcie.bin"].iter().map(|s| s.to_string()).collect();
         let c = select_firmware(&d, &wanted, &["brcm/brcmfmac*".to_string(), "regulatory.db".to_string()]).unwrap();
         let files: Vec<&str> = c.files.iter().map(String::as_str).collect();
         assert_eq!(
@@ -513,6 +544,7 @@ mod tests {
             [
                 "ath11k/QCA6390/hw2.0/amss.bin.zst",
                 "ath11k/QCA6390/hw2.0/m3.bin.zst",
+                "ath11k/QCA6391/hw2.0/m3.bin.zst",
                 "brcm/brcmfmac4356-pcie.Lenovo.txt.zst",
                 "brcm/brcmfmac4356-pcie.bin.zst",
                 "intel/iwlwifi/iwlwifi-cc-a0-77.ucode.zst",
@@ -522,6 +554,22 @@ mod tests {
             "newest version not above the declared one, plus the symlink's target"
         );
         assert_eq!(c.missing, ["nothere-1.bin"]);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn big_duplicates_are_stored_once() {
+        let d = std::env::temp_dir().join(format!("mkimage-links-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("in/a")).unwrap();
+        fs::write(d.join("in/a/big"), vec![7; WORTH_LINKING]).unwrap();
+        fs::write(d.join("in/a/small"), b"x").unwrap();
+        symlink("a/big", d.join("in/big")).unwrap();
+        symlink("a/small", d.join("in/small")).unwrap();
+        let files: BTreeSet<String> = ["a/big", "a/small", "big", "small"].map(String::from).into();
+        assert_eq!(write_firmware_tree(&d.join("in"), &files, &d.join("out")).unwrap(), WORTH_LINKING as u64 + 2);
+        assert_eq!(fs::read_to_string(d.join("out/LINKS")).unwrap(), "big a/big\n");
+        assert!(d.join("out/a/big").is_file() && !d.join("out/big").exists() && d.join("out/small").is_file());
         let _ = fs::remove_dir_all(&d);
     }
 

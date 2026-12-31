@@ -149,10 +149,7 @@ To boot without saving anything to the stick, pick **Flint Linux Live** in the b
 Not there yet:
 - WPA3-only and enterprise Wi-Fi.
 - Authenticated time (NTS): the clock is set with plain SNTP.
-- Time zone data: without `/usr/share/zoneinfo` the clock shows UTC.
-- IPv6 address setup.
 - NVIDIA graphics beyond the basic framebuffer.
-- Secure Boot.
 - Programs built for glibc: Firefox, Java, Qt programs (Prism Launcher) and Mesa's OpenGL
   run. Missing functions stop the program with a message naming them.
 

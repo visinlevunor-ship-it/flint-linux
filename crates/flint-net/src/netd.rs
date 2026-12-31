@@ -20,6 +20,8 @@ pub const RUN_DIR: &str = "/run/net";
 /// One key=value file per interface, for `net`.
 pub const STATUS_DIR: &str = "/run/net/status";
 pub const RESOLV: &str = "/run/resolv.conf";
+/// DNS servers IPv6 routers announced: one file per interface.
+const DNS6_DIR: &str = "/run/net/dns6";
 pub const PID_FILE: &str = "/run/netd.pid";
 
 /// Bumped by SIGHUP: `net wifi connect` uses it to make netd re-read saved networks.
@@ -61,6 +63,51 @@ pub fn clear_status(iface: &str) {
     update_resolv();
 }
 
+/// IPv6 needs little from netd: the kernel makes the addresses and the default route from what
+/// the router announces. Restarting IPv6 forgets the previous network's and asks again.
+fn start_ipv6(link: &Link, metric: u32) {
+    let set = |key: &str, value: &str| fs::write(format!("/proc/sys/net/ipv6/conf/{}/{key}", link.name), value);
+    if set("disable_ipv6", "1").is_err() {
+        return; // no IPv6 in this kernel
+    }
+    let _ = fs::remove_file(format!("{DNS6_DIR}/{}", link.name));
+    // Outgoing connections use addresses that change daily, not one made from the hardware's.
+    let _ = set("use_tempaddr", "2");
+    // The same preference as for IPv4: wired before Wi-Fi.
+    let _ = set("ra_defrtr_metric", &metric.to_string());
+    let _ = set("disable_ipv6", "0");
+}
+
+fn stop_ipv6(link: &Link) {
+    let _ = fs::write(format!("/proc/sys/net/ipv6/conf/{}/disable_ipv6", link.name), "1");
+    let _ = fs::remove_file(format!("{DNS6_DIR}/{}", link.name));
+}
+
+/// The DNS servers an interface got over IPv6, as resolv.conf wants them.
+pub fn dns6(iface: &str) -> Vec<String> {
+    fs::read_to_string(format!("{DNS6_DIR}/{iface}")).unwrap_or_default().lines().map(String::from).collect()
+}
+
+/// Keep the DNS servers routers announce.
+fn watch_router_dns(events: &Rtnl) {
+    loop {
+        let Ok(found) = events.next_dns() else {
+            thread::sleep(Duration::from_secs(1));
+            continue;
+        };
+        for d in found {
+            let Some(name) = Rtnl::open().and_then(|mut r| r.links()).ok().and_then(|l| l.into_iter().find(|l| l.index == d.index)).map(|l| l.name) else { continue };
+            // An address on the link alone needs the interface's name to be usable.
+            let text: Vec<String> = d.servers.iter().map(|s| if s.segments()[0] & 0xFFC0 == 0xFE80 { format!("{s}%{name}") } else { s.to_string() }).collect();
+            let text = if d.lifetime == 0 { Vec::new() } else { text };
+            if text != dns6(&name) {
+                let _ = fs::create_dir_all(DNS6_DIR).and_then(|()| fs::write(format!("{DNS6_DIR}/{name}"), text.join("\n")));
+                update_resolv();
+            }
+        }
+    }
+}
+
 /// /run/resolv.conf from every configured interface, best (lowest metric) first.
 pub fn update_resolv() {
     let _g = RESOLV_LOCK.lock();
@@ -73,7 +120,8 @@ pub fn update_resolv() {
             }
             let st = read_status(&name);
             let metric = st.get("metric").and_then(|m| m.parse().ok()).unwrap_or(u32::MAX);
-            let dns: Vec<String> = st.get("dns").map(|d| d.split(' ').filter(|s| !s.is_empty()).map(String::from).collect()).unwrap_or_default();
+            let mut dns: Vec<String> = st.get("dns").map(|d| d.split(' ').filter(|s| !s.is_empty()).map(String::from).collect()).unwrap_or_default();
+            dns.extend(dns6(&name));
             entries.push((metric, dns, st.get("domain").cloned()));
         }
     }
@@ -192,6 +240,7 @@ pub fn run_dhcp(link: &Link, metric: u32, stop: &AtomicBool, extra: &[(&str, Str
         }
     };
     let Ok(mut rt) = Rtnl::open() else { return };
+    start_ipv6(link, metric);
     let host = hostname();
     let status = |state: &str| {
         let mut f: Vec<(&str, String)> = vec![("state", state.into()), ("metric", metric.to_string())];
@@ -267,6 +316,7 @@ pub fn run_dhcp(link: &Link, metric: u32, stop: &AtomicBool, extra: &[(&str, Str
         }
     }
     let _ = rt.flush_addresses(link.index);
+    stop_ipv6(link);
     clear_status(&link.name);
 }
 
@@ -308,6 +358,10 @@ pub fn netd(_args: Vec<String>) -> i32 {
             return 1;
         }
     };
+    match Rtnl::router_options() {
+        Ok(r) => drop(thread::spawn(move || watch_router_dns(&r))),
+        Err(e) => log(&format!("no DNS servers from IPv6 routers: {e}")),
+    }
     wifi::unblock_rfkill();
     update_resolv();
     let mut wired: HashMap<u32, Worker> = HashMap::new();

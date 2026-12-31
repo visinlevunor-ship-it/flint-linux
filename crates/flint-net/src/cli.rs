@@ -48,6 +48,7 @@ fn status() -> io::Result<()> {
     let mut rt = Rtnl::open()?;
     let links = rt.links()?;
     let addrs = rt.addresses()?;
+    let addrs6 = rt.addresses6().unwrap_or_default();
     let routes = rt.default_routes().unwrap_or_default();
     let mut any = false;
     for l in links.iter().filter(|l| l.flags & rtnl::IFF_LOOPBACK == 0) {
@@ -75,11 +76,16 @@ fn status() -> io::Result<()> {
         for (_, ip, p) in addrs.iter().filter(|(i, _, _)| *i == l.index) {
             println!("           address  {ip}/{p}");
         }
+        // Not the link's own address (scope 253): every interface has one.
+        for (_, ip, p, _) in addrs6.iter().filter(|(i, _, _, scope)| *i == l.index && *scope != 253) {
+            println!("           address  {ip}/{p}");
+        }
         for (_, gw, _) in routes.iter().filter(|(i, _, _)| *i == l.index) {
             println!("           gateway  {gw}");
         }
-        if let Some(d) = st.get("dns").filter(|d| !d.is_empty()) {
-            println!("           dns      {d}");
+        let dns: Vec<String> = st.get("dns").filter(|d| !d.is_empty()).cloned().into_iter().chain(crate::netd::dns6(&l.name)).collect();
+        if !dns.is_empty() {
+            println!("           dns      {}", dns.join(" "));
         }
         println!("           mac      {}", rtnl::mac_text(&l.mac));
     }

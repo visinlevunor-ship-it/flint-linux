@@ -42,6 +42,23 @@ fn index_or_complain(prog: &str) -> Option<Index> {
     }
 }
 
+const FIRMWARE_LINKS: &str = "/run/firmware";
+
+/// Firmware that has several names is stored once; `LINKS` ("NAME TARGET" lines) has the other
+/// names. Make them symlinks under `dir`.
+fn link_firmware(list: &str, store: &Path, dir: &Path) -> std::io::Result<()> {
+    let safe = |p: &str| Path::new(p).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    for (name, target) in list.lines().filter_map(|l| l.split_once(' ')).filter(|(n, t)| safe(n) && safe(t)) {
+        let link = dir.join(name);
+        std::fs::create_dir_all(link.parent().unwrap_or(dir))?;
+        match std::os::unix::fs::symlink(store.join(target), &link) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Use the drivers kept on the boot partition: bind DIR/modules over /lib/modules and
 /// DIR/firmware over /lib/firmware. Only the early drivers (what reaches the boot
 /// partition) are in RAM; everything else is read from the disk when a device needs it.
@@ -62,6 +79,11 @@ pub fn attach(dir: &Path) -> Result<String, String> {
     let fw = dir.join("firmware");
     if fw.is_dir() {
         bind(&fw, "/lib/firmware")?;
+        if let Ok(list) = std::fs::read_to_string(fw.join("LINKS")) {
+            link_firmware(&list, Path::new("/lib/firmware"), Path::new(FIRMWARE_LINKS)).map_err(|e| format!("{FIRMWARE_LINKS}: {e}"))?;
+            // The kernel looks here first, then in /lib/firmware.
+            std::fs::write("/sys/module/firmware_class/parameters/path", FIRMWARE_LINKS).map_err(|e| format!("cannot set the firmware path: {e}"))?;
+        }
     }
     Ok(format!("drivers and firmware from {}", dir.display()))
 }
@@ -297,4 +319,24 @@ pub fn lsmod(_args: Vec<String>) -> i32 {
         }
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn firmware_names() {
+        let d = std::env::temp_dir().join(format!("flint-fwlinks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("store/nvidia/ga102")).unwrap();
+        std::fs::write(d.join("store/nvidia/ga102/gsp"), b"fw").unwrap();
+        let list = "nvidia/ga103/gsp nvidia/ga102/gsp\n../evil nvidia/ga102/gsp\n\n";
+        for _ in 0..2 {
+            link_firmware(list, &d.join("store"), &d.join("links")).unwrap();
+        }
+        assert_eq!(std::fs::read(d.join("links/nvidia/ga103/gsp")).unwrap(), b"fw");
+        assert!(!d.join("evil").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }
