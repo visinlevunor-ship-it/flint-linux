@@ -2,7 +2,7 @@
 
 The first major release. Images that boot from Ventoy, real Wi-Fi support, sound, and a C library that answers for every function of glibc.
 
-Flint is a Linux distro whose bootloader, C library, init, shell, core tools, networking, TLS and package manager are written from scratch in Rust. The kernel is Linux.
+Flint is a Linux distro whose bootloader, C library, init, shell, core tools, networking, TLS and package manager are written from scratch in Rust. The kernel is Linux, for now in Ubuntu's build.
 
 **Early development: try it on a spare USB stick or in a VM, not on a machine you depend on.**
 

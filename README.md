@@ -4,8 +4,8 @@
 
 **A Linux distro with its entire userland written from scratch in Rust.**
 
-The kernel is Linux. Everything else (bootloader, init, shell, core tools,
-package manager, networking, TLS, installer) is Flint's own code.
+The kernel is Linux, for now in Ubuntu's build. Everything else (bootloader, init, shell,
+core tools, package manager, networking, TLS, installer) is Flint's own code.
 
 [![Patreon](https://img.shields.io/badge/Patreon-support%20Flint-f96854?logo=patreon&logoColor=white)](https://www.patreon.com/c/FlintLinux/membership)
 ![version](https://img.shields.io/badge/version-1.2-orange)
