@@ -289,6 +289,11 @@ pub unsafe extern "C" fn __chk_fail() -> ! {
 
 #[no_mangle]
 pub unsafe extern "C" fn __assert_fail(expr: *const c_char, file: *const c_char, line: u32, func: *const c_char) -> ! {
+    let what = [b"Assertion `", fl::mem::cstr(expr), b"' failed."].concat();
+    fail_plain(&what, file, line, func)
+}
+/// Say what went wrong and where, and end the program.
+pub unsafe fn fail_plain(what: &[u8], file: *const c_char, line: u32, func: *const c_char) -> ! {
     let mut msg: Vec<u8> = Vec::new();
     msg.extend_from_slice(fl::mem::cstr(*PROGNAME_FULL));
     msg.extend_from_slice(b": ");
@@ -311,9 +316,8 @@ pub unsafe extern "C" fn __assert_fail(expr: *const c_char, file: *const c_char,
         msg.extend_from_slice(fl::mem::cstr(func));
         msg.extend_from_slice(b": ");
     }
-    msg.extend_from_slice(b"Assertion `");
-    msg.extend_from_slice(fl::mem::cstr(expr));
-    msg.extend_from_slice(b"' failed.\n");
+    msg.extend_from_slice(what);
+    msg.push(b'\n');
     fl::sys::sc3(fl::sys::WRITE, 2, msg.as_ptr() as usize, msg.len());
     fl::start::abort()
 }

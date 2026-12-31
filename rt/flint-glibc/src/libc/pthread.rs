@@ -695,33 +695,6 @@ pub unsafe extern "C" fn sem_getvalue(s: *mut Sem, v: *mut c_int) -> c_int {
 // --- threads: attributes, scheduling, signals ---------------------------------------------
 
 #[no_mangle]
-pub unsafe extern "C" fn pthread_attr_setinheritsched(_a: *mut c_void, _i: c_int) -> c_int {
-    0
-}
-#[no_mangle]
-pub unsafe extern "C" fn pthread_attr_getinheritsched(_a: *const c_void, i: *mut c_int) -> c_int {
-    *i = 0;
-    0
-}
-#[no_mangle]
-pub unsafe extern "C" fn pthread_attr_setschedparam(_a: *mut c_void, _p: *const c_int) -> c_int {
-    0
-}
-#[no_mangle]
-pub unsafe extern "C" fn pthread_attr_getschedparam(_a: *const c_void, p: *mut c_int) -> c_int {
-    *p = 0;
-    0
-}
-#[no_mangle]
-pub unsafe extern "C" fn pthread_attr_setschedpolicy(_a: *mut c_void, _p: c_int) -> c_int {
-    0
-}
-#[no_mangle]
-pub unsafe extern "C" fn pthread_attr_getschedpolicy(_a: *const c_void, p: *mut c_int) -> c_int {
-    *p = 0;
-    0
-}
-#[no_mangle]
 pub unsafe extern "C" fn pthread_attr_setscope(_a: *mut c_void, s: c_int) -> c_int {
     if s == 0 { 0 } else { 95 /* ENOTSUP */ }
 }
@@ -734,16 +707,6 @@ pub unsafe extern "C" fn pthread_attr_getscope(_a: *const c_void, s: *mut c_int)
 pub unsafe extern "C" fn pthread_attr_getdetachstate(a: *const c_void, d: *mut c_int) -> c_int {
     // flint-libc's attr: stack_size, guard_size, stack_addr, detached
     *d = *((a as *const u8).add(24) as *const c_int);
-    0
-}
-#[no_mangle]
-pub unsafe extern "C" fn pthread_attr_setstack(a: *mut c_void, addr: *mut c_void, size: usize) -> c_int {
-    // the thread's own stack is always ours; take the size
-    let _ = addr;
-    fl::thread::pthread_attr_setstacksize(a as *mut fl::thread::Attr, size)
-}
-#[no_mangle]
-pub unsafe extern "C" fn pthread_attr_setaffinity_np(_a: *mut c_void, _n: usize, _s: *const c_void) -> c_int {
     0
 }
 
@@ -848,10 +811,6 @@ pub unsafe extern "C" fn pthread_tryjoin_np(t: pthread_t, ret: *mut *mut c_void)
     if thread_tid(t) != 0 {
         return EBUSY;
     }
-    fl::thread::pthread_join(t, ret)
-}
-#[no_mangle]
-pub unsafe extern "C" fn pthread_timedjoin_np(t: pthread_t, ret: *mut *mut c_void, _abs: *const Timespec) -> c_int {
     fl::thread::pthread_join(t, ret)
 }
 

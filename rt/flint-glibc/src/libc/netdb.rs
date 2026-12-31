@@ -775,6 +775,11 @@ pub unsafe extern "C" fn gethostbyname(name: *const c_char) -> *mut Hostent {
     gethostbyname2(name, AF_INET)
 }
 
+/// The first address of an IPv4 answer.
+pub unsafe fn first_v4(h: *const Hostent) -> u32 {
+    (*(*h).addr_list).cast::<u32>().read_unaligned()
+}
+
 /// The /etc/hosts name for an address, if any.
 unsafe fn hosts_name(ip: Ip) -> Option<Vec<u8>> {
     let mut buf = alloc::vec![0u8; 1 << 16];

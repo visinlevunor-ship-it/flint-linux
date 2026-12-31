@@ -20,11 +20,22 @@ pub type pthread_key_t = c_uint;
 /// Our view of musl's 56-byte pthread_attr_t.
 #[repr(C)]
 pub struct Attr {
-    stack_size: usize,
-    guard_size: usize,
-    stack_addr: usize,
-    detached: c_int,
-    _pad: [u8; 28],
+    pub stack_size: usize,
+    pub guard_size: usize,
+    pub stack_addr: usize,
+    pub detached: c_int,
+    pub policy: c_int,
+    pub priority: c_int,
+    /// 0: like the thread that creates it; 1: as `policy` and `priority` say
+    pub explicit: c_int,
+    /// CPUs and signals, made when first set
+    pub extra: *mut Extra,
+    _pad: [u8; 8],
+}
+#[derive(Clone, Copy, Default)]
+pub struct Extra {
+    pub cpus: Option<[u64; 16]>,
+    pub mask: Option<u64>,
 }
 
 #[cfg(not(feature = "glibc"))]
@@ -32,6 +43,11 @@ const DEFAULT_STACK: usize = 2 * 1024 * 1024;
 /// glibc's default: programs built for it expect deep stacks (8 MiB, the usual RLIMIT_STACK).
 #[cfg(feature = "glibc")]
 const DEFAULT_STACK: usize = 8 * 1024 * 1024;
+/// pthread_setattr_default_np changes this.
+pub static DEFAULT_SIZE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(DEFAULT_STACK);
+fn default_stack() -> usize {
+    DEFAULT_SIZE.load(Ordering::Relaxed)
+}
 const STACK_MIN: usize = 16 * 1024;
 
 core::arch::global_asm!(
@@ -89,12 +105,14 @@ pub static mut CREATE_HOOK: Option<unsafe fn(*mut Thread)> = None;
 #[no_mangle]
 pub unsafe extern "C" fn pthread_attr_init(a: *mut Attr) -> c_int {
     ptr::write_bytes(a as *mut u8, 0, core::mem::size_of::<Attr>());
-    (*a).stack_size = DEFAULT_STACK;
+    (*a).stack_size = default_stack();
     (*a).guard_size = 4096;
     0
 }
 #[no_mangle]
-pub unsafe extern "C" fn pthread_attr_destroy(_a: *mut Attr) -> c_int {
+pub unsafe extern "C" fn pthread_attr_destroy(a: *mut Attr) -> c_int {
+    super::malloc::ifree((*a).extra.cast());
+    (*a).extra = ptr::null_mut();
     0
 }
 #[no_mangle]
@@ -166,6 +184,38 @@ unsafe extern "C" fn thread_start(t: *mut Thread) -> c_int {
     pthread_exit(r)
 }
 
+/// What a thread with special attributes does to itself before it runs the program's function.
+struct Gate {
+    func: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+    arg: *mut c_void,
+    sched: Option<(c_int, c_int)>,
+    extra: Extra,
+    mask: u64,
+    /// -1 until done, then 0 or an error number
+    result: AtomicI32,
+}
+unsafe extern "C" fn through_gate(p: *mut c_void) -> *mut c_void {
+    let g = p.cast::<Gate>();
+    let (func, arg) = ((*g).func, (*g).arg);
+    let mut r = 0;
+    if let Some(c) = &(*g).extra.cpus {
+        r = sc3(203, 0, 128, c.as_ptr() as usize);
+    }
+    if let (Some((policy, priority)), true) = ((*g).sched, r >= 0) {
+        r = sc3(144, 0, policy as usize, &priority as *const c_int as usize);
+    }
+    let mask = (*g).extra.mask.unwrap_or((*g).mask);
+    let e = if r < 0 { -r as c_int } else { 0 };
+    let word = ptr::addr_of!((*g).result) as usize;
+    (*g).result.store(e, Ordering::Release);
+    sc3(sys::FUTEX, word, 129, 1); // the gate may be gone from here on
+    if e != 0 {
+        return ptr::null_mut();
+    }
+    sc4(sys::RT_SIGPROCMASK, 2, &mask as *const u64 as usize, 0, 8);
+    func(arg)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn pthread_create(
     out: *mut pthread_t,
@@ -173,17 +223,46 @@ pub unsafe extern "C" fn pthread_create(
     func: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     arg: *mut c_void,
 ) -> c_int {
+    let special = attr.as_ref().filter(|a| a.explicit != 0 || !a.extra.is_null());
+    let Some(a) = special else { return create(out, attr, func, arg) };
+    let mut g = Gate { func, arg, sched: (a.explicit != 0).then_some((a.policy, a.priority)), extra: a.extra.as_ref().copied().unwrap_or_default(), mask: 0, result: AtomicI32::new(-1) };
+    // No signals until the thread has its own mask.
+    let all = !0u64;
+    sc4(sys::RT_SIGPROCMASK, 2, &all as *const u64 as usize, ptr::addr_of_mut!(g.mask) as usize, 8);
+    let mut e = create(out, attr, through_gate, ptr::addr_of_mut!(g).cast());
+    if e == 0 {
+        while g.result.load(Ordering::Acquire) == -1 {
+            sc4(sys::FUTEX, ptr::addr_of!(g.result) as usize, 128, u32::MAX as usize, 0);
+        }
+        e = g.result.load(Ordering::Acquire);
+        if e != 0 && a.detached == 0 {
+            pthread_join(*out, ptr::null_mut());
+        }
+    }
+    sc4(sys::RT_SIGPROCMASK, 2, ptr::addr_of!(g.mask) as usize, 0, 8);
+    e
+}
+unsafe fn create(
+    out: *mut pthread_t,
+    attr: *const Attr,
+    func: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+    arg: *mut c_void,
+) -> c_int {
     let page = start::PAGE_SIZE.load(Ordering::Relaxed);
-    let (mut stack, mut guard, mut detached) = (DEFAULT_STACK, page, false);
+    let (mut stack, mut guard, mut detached) = (default_stack(), page, false);
+    let mut own = 0; // the lowest address of a stack the program brings
     if let Some(a) = attr.as_ref() {
         stack = a.stack_size.max(STACK_MIN);
         guard = a.guard_size;
         detached = a.detached != 0;
+        own = a.stack_addr;
     }
     stack = (stack + page - 1) & !(page - 1);
-    guard = (guard + page - 1) & !(page - 1);
+    guard = if own != 0 { 0 } else { (guard + page - 1) & !(page - 1) };
     let (block, _) = tls::block_size();
-    let size = guard + stack + ((block + page - 1) & !(page - 1));
+    // Only the block of thread-local data goes with a stack of the program's.
+    let ours = if own != 0 { 0 } else { stack };
+    let size = guard + ours + ((block + page - 1) & !(page - 1));
     let base = sc6(sys::MMAP, 0, size, 3, 0x22 | 0x20000 /* MAP_STACK */, usize::MAX, 0);
     if base < 0 {
         return EAGAIN;
@@ -192,10 +271,14 @@ pub unsafe extern "C" fn pthread_create(
     if guard > 0 {
         sc3(sys::MPROTECT, base, guard, 0);
     }
-    let t = tls::setup_block(base + guard + stack);
+    let t = tls::setup_block(base + guard + ours);
     (*t).map_base = base;
     (*t).map_size = size;
-    (*t).stack_lo = base + guard;
+    let (low, stack) = match attr.as_ref() {
+        Some(a) if own != 0 => (own, a.stack_size & !15),
+        _ => (base + guard, stack),
+    };
+    (*t).stack_lo = low;
     (*t).stack_size = stack;
     (*t).guard_size = guard;
     (*t).start = Some(func);
@@ -209,7 +292,7 @@ pub unsafe extern "C" fn pthread_create(
         | 0x10000 /* THREAD */ | 0x40000 /* SYSVSEM */ | 0x80000 /* SETTLS */
         | 0x100000 /* PARENT_SETTID */ | 0x200000 /* CHILD_CLEARTID */;
     let tid_addr = &(*t).tid as *const AtomicI32 as usize;
-    let r = __flint_clone(FLAGS, base + guard + stack, tid_addr, tid_addr, t as usize, thread_start as *const () as usize, t as usize);
+    let r = __flint_clone(FLAGS, (low + stack) & !15, tid_addr, tid_addr, t as usize, thread_start as *const () as usize, t as usize);
     if r < 0 {
         THREADS.fetch_sub(1, Ordering::Relaxed);
         sc2(sys::MUNMAP, base, size);
@@ -234,13 +317,22 @@ pub unsafe extern "C" fn pthread_equal(a: pthread_t, b: pthread_t) -> c_int {
 
 /// Wait for a thread's kernel task to be gone (the kernel zeroes tid and wakes it).
 unsafe fn wait_dead(t: *mut Thread) {
+    wait_dead_until(t, 0, ptr::null());
+}
+/// The same until a time on `clock`: 0 or an error number.
+pub unsafe fn wait_dead_until(t: *mut Thread, clock: c_int, end: *const [i64; 2]) -> c_int {
     loop {
         let tid = (*t).tid.load(Ordering::Acquire);
         if tid == 0 {
-            return;
+            return 0;
         }
-        // FUTEX_WAIT, shared: the kernel's exit-time wake is not a private futex operation
-        sc4(sys::FUTEX, &(*t).tid as *const AtomicI32 as usize, 0, tid as u32 as usize, 0);
+        // Shared: the kernel's exit-time wake is not a private futex operation.
+        // FUTEX_WAIT_BITSET takes a point in time, by default on the monotonic clock.
+        let op = 9 | if clock == 0 { 256 } else { 0 };
+        let r = sc6(sys::FUTEX, &(*t).tid as *const AtomicI32 as usize, op, tid as u32 as usize, end as usize, 0, u32::MAX as usize);
+        if r == -110 || r == -(EINVAL as isize) {
+            return -r as c_int;
+        }
     }
 }
 

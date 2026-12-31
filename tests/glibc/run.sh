@@ -23,7 +23,13 @@ for name in "$@"; do
     fi
     flags="-std=gnu17 -O1 -fno-builtin -w -Wno-deprecated-declarations"
     # shellcheck disable=SC2086
-    cc $flags -o "$WORK/real" "$src" -lm -lresolv 2> "$WORK/cc" || { cat "$WORK/cc"; bad=1; echo "FAIL $name (does not compile)"; continue; }
+    cc $flags -o "$WORK/real" "$src" -lm -lresolv 2> "$WORK/cc" || {
+        cat "$WORK/cc"
+        bad=1
+        echo "FAIL $name (does not compile)"
+        [ -z "${GITHUB_ACTIONS:-}" ] || echo "::error title=glibc $name does not compile::$(grep -E 'error|undefined' "$WORK/cc" | head -12 | tr '\n' '~' | sed 's/~/%0A/g')"
+        continue
+    }
     # shellcheck disable=SC2086
     cc $flags -o "$WORK/flint" "$src" -lm -lresolv -Wl,--dynamic-linker="$LD" 2>/dev/null
     code=0
@@ -32,6 +38,13 @@ for name in "$@"; do
     code=0
     (cd "$WORK" && timeout 60 ./flint > flint.out 2>&1) || code=$?
     echo "exit $code" >> "$WORK/flint.out"
+    # A test that crashes on glibc itself shows nothing.
+    case $(tail -n 1 "$WORK/real.out") in
+        "exit 1"[23]*)
+            bad=1
+            echo "::error title=glibc $name::the test itself fails on glibc: $(tail -n 3 "$WORK/real.out" | tr '\n' ' ')"
+            ;;
+    esac
     if $compare "$WORK/real.out" "$WORK/flint.out" > "$WORK/diff"; then
         echo "ok   $name ($(wc -l < "$WORK/real.out") lines the same)"
     else

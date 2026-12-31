@@ -33,6 +33,7 @@ pub mod background;
 pub mod db;
 pub mod ftw;
 pub mod extra;
+pub mod small;
 pub mod more;
 
 use crate::fl;
