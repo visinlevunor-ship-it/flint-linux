@@ -1,0 +1,31 @@
+Thu Dec 31 21:03:34 UTC 2026
+14211
+  CC [M]  drivers/platform/x86/intel/intel-vsec.mod.o
+  CC [M]  drivers/platform/x86/intel/intel-bxtwc_tmu.mod.o
+  CC [M]  drivers/platform/x86/intel/intel-crystal_cove_charger.mod.o
+  CC [M]  drivers/platform/x86/intel/intel-mrfld_pwrbtn.mod.o
+  CC [M]  drivers/platform/x86/intel/intel-punit_ipc.mod.o
+  CC [M]  drivers/platform/x86/intel/intel-plr_tpmi.mod.o
+  CC [M]  drivers/platform/x86/intel/intel-tpmi_power_domains.mod.o
+  CC [M]  drivers/platform/x86/intel/intel-vsec_tpmi.mod.o
+  CC [M]  drivers/platform/x86/intel/intel-rst.mod.o
+  CC [M]  drivers/platform/x86/intel/intel-smartconnect.mod.o
+  CC [M]  drivers/platform/x86/uniwill/uniwill-laptop.mod.o
+  CC [M]  drivers/platform/x86/tuxedo/nb04/tuxedo_nb04_wmi_ab.mod.o
+   5300  0.0 20972 /usr/bin/python3 /usr/bin/networkd-dispatcher --run-startup-triggers
+   5299  0.0 30812 /usr/bin/python3 -u /usr/sbin/waagent -daemon
+   5298  0.0 36872 /usr/bin/python3 -u bin/WALinuxAgent-2.16.0.2-py3.12.egg -run-exthandlers
+   5230  0.0  2580 make LLVM=-18 KCFLAGS=-march=x86-64 -mtune=generic -j4 -k bzImage modules
+   5230  0.0  4168 make --no-print-directory -C /tmp/k/linux-7.3.11 -f /tmp/k/linux-7.3.11/Makefile bzImage modules
+    567  0.4 14400 make -f ./scripts/Makefile.modfinal
+      0  0.0  1976 /bin/sh -c set -e;  echo '  CC [M]  drivers/platform/x86/intel/intel-rst.mod.o';   trap 'rm -f drivers/platform/x86/intel/intel-rst
+      0  100 109844 clang-18 -Wp,-MMD,drivers/platform/x86/intel/.intel-rst.mod.o.d -nostdinc -I./arch/x86/include -I./arch/x86/include/generated -I./
+      0  0.0  1984 /bin/sh -c set -e;  echo '  CC [M]  drivers/platform/x86/intel/intel-smartconnect.mod.o';   trap 'rm -f drivers/platform/x86/intel/
+      0  100 106048 clang-18 -Wp,-MMD,drivers/platform/x86/intel/.intel-smartconnect.mod.o.d -nostdinc -I./arch/x86/include -I./arch/x86/include/gener
+      0  0.0  1984 /bin/sh -c set -e;  echo '  CC [M]  drivers/platform/x86/uniwill/uniwill-laptop.mod.o';   trap 'rm -f drivers/platform/x86/uniwill/
+      0 97.5 105008 clang-18 -Wp,-MMD,drivers/platform/x86/uniwill/.uniwill-laptop.mod.o.d -nostdinc -I./arch/x86/include -I./arch/x86/include/generat
+               total        used        free      shared  buff/cache   available
+Mem:           15983        1132        9867          49        5378       14851
+Swap:           3071           0        3071
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/root       145G   63G   82G  44% /
