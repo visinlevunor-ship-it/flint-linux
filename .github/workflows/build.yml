@@ -56,6 +56,8 @@ jobs:
         run: tests/glibc/run.sh rt/target/glibc/ld-flint.so
 
   image:
+    # ci/glibc is for quick rounds on flint-glibc alone.
+    if: github.ref != 'refs/heads/ci/glibc'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

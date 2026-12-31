@@ -11,23 +11,30 @@ LD=$(readlink -f "${1:?usage: run.sh LD_FLINT.SO [NAME...]}")
 shift
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-[ $# -gt 0 ] || set -- $(cd "$HERE" && ls ./*.c | sed 's|^\./||; s|\.c$||')
+[ $# -gt 0 ] || set -- $(cd "$HERE" && ls ./*.c | sed 's|^\./||; s|\.c$||') math
 bad=0
 for name in "$@"; do
+    src=$HERE/$name.c
+    compare="diff -u"
+    if [ "$name" = math ]; then
+        src=$WORK/math.c
+        "$HERE/mathgen.py" > "$src"
+        compare=$HERE/mathcmp.py
+    fi
     flags="-std=gnu17 -O1 -fno-builtin -w -Wno-deprecated-declarations"
     # shellcheck disable=SC2086
-    cc $flags -o "$WORK/real" "$HERE/$name.c" -lm -lresolv 2> "$WORK/cc" || { cat "$WORK/cc"; bad=1; echo "FAIL $name (does not compile)"; continue; }
+    cc $flags -o "$WORK/real" "$src" -lm -lresolv 2> "$WORK/cc" || { cat "$WORK/cc"; bad=1; echo "FAIL $name (does not compile)"; continue; }
     # shellcheck disable=SC2086
-    cc $flags -o "$WORK/flint" "$HERE/$name.c" -lm -lresolv -Wl,--dynamic-linker="$LD" 2>/dev/null
+    cc $flags -o "$WORK/flint" "$src" -lm -lresolv -Wl,--dynamic-linker="$LD" 2>/dev/null
     (cd "$WORK" && timeout 60 ./real > real.out 2>&1; echo "exit $?" >> real.out)
     (cd "$WORK" && timeout 60 ./flint > flint.out 2>&1; echo "exit $?" >> flint.out)
-    if diff -u "$WORK/real.out" "$WORK/flint.out" > "$WORK/diff"; then
+    if $compare "$WORK/real.out" "$WORK/flint.out" > "$WORK/diff"; then
         echo "ok   $name ($(wc -l < "$WORK/real.out") lines the same)"
     else
         bad=1
         echo "FAIL $name (- glibc, + Flint)"
         head -60 "$WORK/diff"
-        [ -z "${GITHUB_ACTIONS:-}" ] || echo "::error title=glibc $name::$(grep '^[-+]' "$WORK/diff" | head -40 | sed 's/%/%25/g' | tr '\n' '~' | sed 's/~/%0A/g')"
+        [ -z "${GITHUB_ACTIONS:-}" ] || echo "::error title=glibc $name::$(grep -v '^ ' "$WORK/diff" | cut -c1-260 | head -45 | sed 's/%/%25/g' | tr '\n' '~' | sed 's/~/%0A/g')"
     fi
 done
 exit $bad

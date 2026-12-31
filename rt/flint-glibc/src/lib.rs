@@ -17,6 +17,8 @@
 
 #![no_std]
 #![feature(c_variadic)]
+#![feature(f128)]
+#![feature(macro_metavar_expr)]
 #![allow(clippy::missing_safety_doc)]
 #![allow(non_camel_case_types)]
 #![allow(static_mut_refs)]

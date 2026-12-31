@@ -1363,14 +1363,6 @@ pub unsafe extern "C" fn sincosf(x: f32, s: *mut f32, c: *mut f32) {
     *c = cos(x as f64) as f32;
 }
 
-#[no_mangle]
-pub extern "C" fn nan(_tag: *const u8) -> f64 {
-    f64::NAN
-}
-#[no_mangle]
-pub extern "C" fn nanf(_tag: *const u8) -> f32 {
-    f32::NAN
-}
 
 // --- long double (x87 extended, passed on the stack and returned in st0) ----------------------
 
@@ -1502,23 +1494,23 @@ global_asm!(
 
 const FE_ALL_EXCEPT: c_int = 0x3f;
 
-fn get_mxcsr() -> u32 {
+pub fn get_mxcsr() -> u32 {
     let mut m: u32 = 0;
     // SAFETY: stores MXCSR to a local.
     unsafe { asm!("stmxcsr [{p}]", p = in(reg) &mut m, options(nostack)) };
     m
 }
-fn set_mxcsr(m: u32) {
+pub fn set_mxcsr(m: u32) {
     // SAFETY: loads MXCSR from a local.
     unsafe { asm!("ldmxcsr [{p}]", p = in(reg) &m, options(nostack)) };
 }
-fn get_cw() -> u16 {
+pub fn get_cw() -> u16 {
     let mut c: u16 = 0;
     // SAFETY: stores the x87 control word to a local.
     unsafe { asm!("fnstcw [{p}]", p = in(reg) &mut c, options(nostack)) };
     c
 }
-fn set_cw(c: u16) {
+pub fn set_cw(c: u16) {
     // SAFETY: loads the x87 control word from a local.
     unsafe { asm!("fldcw [{p}]", p = in(reg) &c, options(nostack)) };
 }
