@@ -850,7 +850,7 @@ unsafe fn report(fmt: *const c_char, va: Option<&mut Va>, err: Option<c_int>, pr
         if has_fmt {
             out.0.extend_from_slice(b": ");
         }
-        out.0.extend_from_slice(fl::mem::cstr(fl::strerror::strerror(e) as *const u8));
+        out.0.extend_from_slice(fl::mem::cstr(super::texts::strerror(e)));
     }
     out.0.push(b'\n');
     let f = stdio::stderr_file();

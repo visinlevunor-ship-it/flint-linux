@@ -1,0 +1,54 @@
+# Films the live image in QEMU (tests/qemu/record.py) for the README and the website. The film goes
+# to the branch "media", which has nothing else in it.
+name: Record
+
+on:
+  push:
+    branches: [ci/record]
+
+permissions:
+  contents: write
+
+env:
+  RUSTUP_TOOLCHAIN: 1.100.1
+
+jobs:
+  record:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dosfstools ffmpeg gifsicle hostapd llvm ovmf parted qemu-system-x86 xorriso zip zstd
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal \
+              --component rust-src --target x86_64-unknown-linux-musl,x86_64-unknown-uefi
+      # The kernel and firmware packages; fetch-kernel.sh checks their sums every time.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/linux/debs
+          key: debs-${{ hashFiles('image/fetch-kernel.sh') }}
+      - name: Build
+        run: |
+          image/fetch-kernel.sh & fetch=$!
+          cargo build --release --workspace --target x86_64-unknown-linux-musl
+          (cd rt && cargo build --release --target x86_64-unknown-linux-musl)
+          rt/flint-glibc/build.sh rt/target/glibc
+          (cd boot && cargo build --release --target x86_64-unknown-uefi)
+          cargo build --release -p flint-mkimage -p flint-pkg
+          wait $fetch
+      - name: Make the images
+        run: |
+          image/build-initramfs.sh
+          image/build-disk.sh --live
+      - name: Film
+        run: |
+          sudo chmod 666 /dev/kvm
+          ACCEL="-enable-kvm -cpu host" tests/qemu/record.py target/flint-live.img flint.gif | tee film.log
+          echo "::notice title=film::$(tail -n 2 film.log | tr '\n' ' ')"
+      - name: Keep it on the branch "media"
+        run: |
+          mkdir out && mv flint.gif flint-end.png out/ && cd out
+          git init -q -b media && git add . && git -c user.name=film -c user.email=film@localhost commit -qm "Film of $GITHUB_SHA"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" media

@@ -1203,7 +1203,7 @@ pub unsafe extern "C" fn psignal(sig: c_int, s: CP) {
         super::stdio::put_bytes(f, fl::mem::cstr(s));
         super::stdio::put_bytes(f, b": ");
     }
-    super::stdio::put_bytes(f, fl::mem::cstr(super::string::strsignal(sig)));
+    super::stdio::put_bytes(f, fl::mem::cstr(super::texts::strsignal(sig)));
     super::stdio::put_bytes(f, b"\n");
 }
 

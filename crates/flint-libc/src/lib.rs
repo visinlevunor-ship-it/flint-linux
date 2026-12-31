@@ -45,6 +45,8 @@ pub mod imp {
     pub mod tty;
     pub mod time;
     pub mod misc;
+    // flint-glibc has glibc's texts
+    #[cfg(not(feature = "glibc"))]
     pub mod strerror;
     // flint-glibc exports its own libm
     #[cfg(not(feature = "glibc"))]

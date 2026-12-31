@@ -8,7 +8,7 @@ The kernel is Linux. Everything else (bootloader, init, shell, core tools,
 package manager, networking, TLS, installer) is Flint's own code.
 
 [![Patreon](https://img.shields.io/badge/Patreon-support%20Flint-f96854?logo=patreon&logoColor=white)](https://www.patreon.com/c/FlintLinux/membership)
-![version](https://img.shields.io/badge/version-1.1-orange)
+![version](https://img.shields.io/badge/version-1.2-orange)
 ![status](https://img.shields.io/badge/status-early%20development-yellow)
 
 </div>

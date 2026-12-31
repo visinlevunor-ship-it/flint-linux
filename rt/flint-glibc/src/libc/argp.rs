@@ -1334,7 +1334,7 @@ unsafe fn failure(s: *const State, status: c_int, e: c_int, m: Option<&[u8]>) {
     }
     if e != 0 {
         t.extend_from_slice(b": ");
-        t.extend_from_slice(fl::mem::cstr(super::string::strerror_l(e, ptr::null_mut())));
+        t.extend_from_slice(fl::mem::cstr(super::texts::strerror(e)));
     }
     t.push(b'\n');
     stdio::put_bytes(f, &t);

@@ -815,7 +815,7 @@ pub unsafe fn format_in<S: Sink + ?Sized>(sink: &mut S, fmt: &[u8], va: &mut Va,
             }
             b'm' => {
                 let e = fl::errno::get();
-                let m = fl::mem::cstr(fl::strerror::strerror(e) as *const u8);
+                let m = fl::mem::cstr(super::texts::strerror(e));
                 emit_padded(&mut o, &s, b"", m, false);
             }
             0 => break,

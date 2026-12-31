@@ -1713,7 +1713,7 @@ pub unsafe extern "C" fn perror(s: *const c_char) {
         put_bytes(f, fl::mem::cstr(s));
         put_bytes(f, b": ");
     }
-    put_bytes(f, fl::mem::cstr(fl::strerror::strerror(e) as *const u8));
+    put_bytes(f, fl::mem::cstr(super::texts::strerror(e)));
     put_bytes(f, b"\n");
 }
 

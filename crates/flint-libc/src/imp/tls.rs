@@ -79,6 +79,8 @@ pub struct Thread {
     pub event_mask: [u32; 2],
     pub event: (u32, usize),
     pub next_event: usize,
+    /// For texts with a number in them (flint-glibc's strerror)
+    pub text: [u8; 64],
 }
 #[repr(C, align(32))]
 pub struct Rseq(pub [u32; 8]);

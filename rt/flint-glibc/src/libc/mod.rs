@@ -9,6 +9,7 @@ pub mod locale;
 pub mod umem;
 pub mod stdio;
 pub mod iofile;
+pub mod ancient;
 pub mod argp;
 pub mod printf;
 pub mod scanf;
@@ -17,6 +18,7 @@ pub mod pthread;
 pub mod chk;
 pub mod sysfns;
 pub mod threaddb;
+pub mod texts;
 pub mod time;
 pub mod big;
 pub mod math;
@@ -85,6 +87,7 @@ pub unsafe fn init(argc: i32, argv: *mut *mut u8, envp: *mut *mut u8) {
     }
     string::ctype_init();
     locale::locale_init();
+    ancient::init();
     stdio::init();
     cancel::init();
     start::init(argc, argv, envp);
