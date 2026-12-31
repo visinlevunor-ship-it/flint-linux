@@ -51,7 +51,8 @@ p = subprocess.Popen(
 
 def serial():
     try:
-        return open(log, "rb").read().decode("utf-8", "replace").replace("\r", "")
+        text = open(log, "rb").read().decode("utf-8", "replace").replace("\r", "")
+        return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text)  # without colors
     except FileNotFoundError:
         return ""
 
