@@ -149,6 +149,14 @@ xorriso -as mkisofs -iso-level 3 -full-iso9660-filenames -joliet -rational-rock 
     -appended_part_as_gpt \
     -e --interval:appended_partition_2:all:: -no-emul-boot \
     -output "$ISO" "$STAGE.iso"
+# xorriso leaves the EFI partition out of the volume's size. Firmware that sees the ISO as a CD
+# (which is how Ventoy shows it) takes "from the partition to the end of the volume" as the
+# partition's size, and finds nothing. The size is there twice: little-endian, then big-endian.
+byte() { printf "\\$(printf %03o "$(($1 & 255))")"; }
+blocks=$(($(wc -c < "$ISO") / 2048))
+{
+    for shift in 0 8 16 24 24 16 8 0; do byte $((blocks >> shift)); done
+} | dd of="$ISO" bs=1 seek=$((32768 + 80)) conv=notrunc 2>/dev/null
 rm -rf "$STAGE.esp" "$STAGE.iso"
 grow "$OUT"
 grow "$ISO"

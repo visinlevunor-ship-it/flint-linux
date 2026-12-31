@@ -110,7 +110,7 @@ try:
         report("cat /run/flint/ventoy", r"\nloop\d+ sd\w+", 24)
         print("ok   Flint opened its image on the Ventoy stick", flush=True)
     if opt.mark == "write":
-        report("echo kept > /root/mark; echo mark-$?-end", r"mark-0-end", 24)
+        report("echo kept > /root/mark; echo mark-$(cat /root/mark)-end", r"mark-kept-end", 24)
         print("ok   left a file", flush=True)
     elif opt.mark:
         report("echo mark-$(cat /root/mark)-end", r"mark-kept-end" if opt.mark == "found" else r"mark--end", 24)
