@@ -537,10 +537,10 @@ symbols! { #[no_mangle] pub __p_type_syms, 45:
     253 "MAILB" "mailbox-related data (deprecated)", 254 "MAILA" "mail agent (deprecated)", 35 "NAPTR" "URN Naming Authority", 36 "KX" "Key Exchange",
     37 "CERT" "Certificate", 255 "ANY" "\"any\"",
 }
-symbols! { P_RCODES, 17:
+symbols! { P_RCODES, 16:
     0 "NOERROR" "no error", 1 "FORMERR" "format error", 2 "SERVFAIL" "server failed", 3 "NXDOMAIN" "no such domain name", 4 "NOTIMP" "not implemented",
     5 "REFUSED" "refused", 6 "YXDOMAIN" "domain name exists", 7 "YXRRSET" "rrset exists", 8 "NXRRSET" "rrset doesn't exist", 9 "NOTAUTH" "not authoritative",
-    10 "NOTZONE" "Not in zone", 11 "" "", 12 "" "", 13 "" "", 14 "" "", 16 "BADSIG" "bad signature",
+    10 "NOTZONE" "Not in zone", 11 "" "", 16 "BADSIG" "bad signature", 17 "BADKEY" "bad key", 18 "BADTIME" "bad time",
 }
 unsafe fn find<'a>(s: *const Symbol, n: c_int) -> Option<&'a Symbol> {
     (0..).map(|i| &*s.add(i)).take_while(|s| !s.name.is_null()).find(|s| s.number == n)
@@ -746,12 +746,12 @@ unsafe fn data_text(msg: &[u8], at: usize, len: usize, kind: u16, name: &dyn Fn(
 }
 /// Tabs from column `at` to column `to`, at least one space.
 fn tabs(at: usize, to: usize) -> String {
-    if at >= to { return " ".into() }
+    if at + 1 >= to { return "  ".into() }
     "\t".repeat((to - at - 1) / 8 + 1)
 }
 /// Data of a type with no format of its own: \# length ( hex ... )
 fn unknown(d: &[u8], why: &str) -> String {
-    let mut o = format!("\\# {}{}\t; {why}", d.len(), if d.is_empty() { "" } else { " (" });
+    let mut o = format!("\\# {}{}{}", d.len(), if d.is_empty() { "" } else { " (" }, if why.is_empty() { String::new() } else { format!(" ; {why}") });
     let mut left = d;
     while !left.is_empty() {
         let n = left.len().min(16);
@@ -760,7 +760,10 @@ fn unknown(d: &[u8], why: &str) -> String {
         if n == left.len() {
             line += ")";
         }
-        line += &tabs(line.len() - 2, 48);
+        // One space after a full line
+        if n < 16 {
+            line += &tabs(line.len() - 2, 48);
+        }
         line += "; ";
         line.extend(left[..n].iter().map(|c| if (0x20..0x7f).contains(c) { *c as char } else { '.' }));
         o += &line;
@@ -792,11 +795,13 @@ unsafe fn record(msg: &[u8], name: &[u8], class: c_int, kind: u16, ttl: u32, at:
         o += &n;
         o += &tabs(n.len(), 24);
     }
-    let head = format!("{} {} {}", ttl_text(ttl.into()), class_name(class), type_name(kind.into()));
+    // Numbers without a name are written so that they can be read back.
+    let known = |s: &[Symbol], n: c_int, prefix: &str| if find(s.as_ptr(), n).is_some() { String::new() } else { prefix.into() };
+    let head = format!("{} {}{} {}{}", ttl_text(ttl.into()), known(&__p_class_syms, class, "CLASS"), class_name(class), known(&__p_type_syms, kind.into(), "TYPE"), type_name(kind.into()));
     o += &head;
     o += &tabs(head.len(), 16);
     let d = msg.get(at..at + len).unwrap_or(&[]);
-    o + &data_text(msg, at, len, kind, &relative).unwrap_or_else(|| unknown(d, if matches!(kind, 1 | 28 | 2 | 5 | 6 | 12 | 15 | 16 | 33) { "RR format error" } else { "unknown RR type" }))
+    o + &data_text(msg, at, len, kind, &relative).unwrap_or_else(|| unknown(d, if matches!(kind, 1 | 28 | 2 | 5 | 6 | 12 | 15 | 16 | 33) { "RR format error" } else { "" }))
 }
 unsafe fn maybe<'a>(s: *const c_char) -> Option<&'a [u8]> {
     (!s.is_null()).then(|| text(s))
@@ -829,9 +834,12 @@ pub unsafe extern "C" fn ns_sprintrr(msg: *const [*const u8; 2], rr: *const Rr, 
 #[no_mangle]
 pub unsafe extern "C" fn __fp_nquery(msg: *const u8, len: c_int, f: *mut FILE) {
     let m = core::slice::from_raw_parts(msg, len.max(0) as usize);
-    if m.len() < 12 {
+    let mut whole: netdb::NsMsg = core::mem::zeroed();
+    if netdb::ns_initparse(msg, len, &mut whole) < 0 {
+        say(f, format!(";; ns_initparse: {}\n", String::from_utf8_lossy(text(super::texts::strerror(fl::errno::get())))).as_bytes());
         return;
     }
+    let headings = netdb::pfcode(netdb::__res_state()) & 0x100 != 0;
     let n = |i: usize| u16::from_be_bytes([m[i], m[i + 1]]);
     let (id, flags) = (n(0), n(2));
     let count = [n(4), n(6), n(8), n(10)];
@@ -845,7 +853,8 @@ pub unsafe extern "C" fn __fp_nquery(msg: *const u8, len: c_int, f: *mut FILE) {
     o += &format!("; QUERY: {}, ANSWER: {}, AUTHORITY: {}, ADDITIONAL: {}\n", count[0], count[1], count[2], count[3]);
     let mut at = 12;
     for (section, title) in ["QUERY", "ANSWER", "AUTHORITY", "ADDITIONAL"].iter().enumerate() {
-        if count[section] > 0 {
+        // Headings only if the program set RES_PRF_HEAD1 in _res.pfcode
+        if count[section] > 0 && headings {
             o += &format!(";; {title} SECTION:\n");
         }
         for _ in 0..count[section] {
@@ -856,7 +865,7 @@ pub unsafe extern "C" fn __fp_nquery(msg: *const u8, len: c_int, f: *mut FILE) {
                 if at + 4 > m.len() {
                     break;
                 }
-                o += &format!(";; {}, type = {}, class = {}\n", String::from_utf8_lossy(if name == b"." { b"" } else { &name }), type_name(n(at).into()), class_name(n(at + 2).into()));
+                o += &format!(";;\t{}, type = {}, class = {}\n", String::from_utf8_lossy(if name == b"." { b"" } else { &name }), type_name(n(at).into()), class_name(n(at + 2).into()));
                 at += 4;
                 continue;
             }
@@ -869,7 +878,7 @@ pub unsafe extern "C" fn __fp_nquery(msg: *const u8, len: c_int, f: *mut FILE) {
             o += "\n";
             at += size;
         }
-        if count[section] > 0 {
+        if count[section] > 0 && headings {
             o += "\n";
         }
     }
@@ -1122,19 +1131,11 @@ pub unsafe extern "C" fn inet_net_ntop(family: c_int, src: *const u8, bits: c_in
             }
             format!("{}/{bits}", if bits == 0 { "0".into() } else { v.join(".") })
         }
-        10 if (0..=128).contains(&bits) => {
-            let mut a = [0u8; 16];
-            let k = (bits as usize).div_ceil(8);
-            ptr::copy_nonoverlapping(src, a.as_mut_ptr(), k);
-            if bits % 8 != 0 {
-                a[k - 1] &= (0xffu16 << (8 - bits % 8)) as u8;
-            }
-            format!("{}/{bits}", core::net::Ipv6Addr::from(a))
-        }
-        2 | 10 => {
+        2 => {
             fail(EINVAL);
             return ptr::null_mut();
         }
+        // glibc only knows IPv4 here.
         _ => {
             fail(97);
             return ptr::null_mut();
@@ -1177,11 +1178,8 @@ fn nsap_text(d: &[u8]) -> Vec<u8> {
 #[no_mangle]
 pub unsafe extern "C" fn inet_nsap_addr(s: *const c_char, dst: *mut u8, most: c_int) -> u32 {
     let s = text(s);
-    if s.len() < 2 || s[0] != b'0' || s[1] | 32 != b'x' {
-        return 0;
-    }
     let (mut n, mut half) = (0, None);
-    for c in &s[2..] {
+    for c in s {
         if matches!(c, b'.' | b'+' | b'/') {
             continue;
         }
@@ -1304,16 +1302,13 @@ pub unsafe extern "C" fn __loc_aton(s: *const c_char, d: *mut u8) -> u32 {
     let s = text(s);
     let mut w = s.split(|c| c.is_ascii_whitespace()).filter(|w| !w.is_empty()).peekable();
     let number = |w: &[u8]| core::str::from_utf8(w).ok()?.parse::<i64>().ok();
-    let mut angle = |plus: u8, minus: u8, most: i64| -> Option<u32> {
+    let mut angle = |plus: u8, minus: u8| -> Option<u32> {
         let mut v = number(w.next()?)? * 3_600_000;
         let mut unit = 60_000;
         loop {
             let x = w.next()?;
             let c = x[0].to_ascii_uppercase();
             if c == plus || c == minus {
-                if v > most * 3_600_000 {
-                    return None;
-                }
                 return Some(((1i64 << 31) + if c == plus { v } else { -v }) as u32);
             }
             let dot = x.iter().position(|c| *c == b'.').unwrap_or(x.len());
@@ -1325,7 +1320,7 @@ pub unsafe extern "C" fn __loc_aton(s: *const c_char, d: *mut u8) -> u32 {
             unit = 1000;
         }
     };
-    let (Some(lat), Some(long)) = (angle(b'N', b'S', 90), angle(b'E', b'W', 180)) else { return 0 };
+    let (Some(lat), Some(long)) = (angle(b'N', b'S'), angle(b'E', b'W')) else { return 0 };
     let Some(a) = w.next() else { return 0 };
     let (sign, a) = match a[0] {
         b'-' => (-1, &a[1..]),

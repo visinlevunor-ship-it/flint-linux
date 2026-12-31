@@ -935,6 +935,10 @@ pub struct ResState([u8; 568]);
 pub unsafe fn options(st: *const ResState) -> u64 {
     st.cast::<u64>().add(1).read_unaligned()
 }
+/// _res.pfcode: what to print of a message
+pub unsafe fn pfcode(st: *const ResState) -> u64 {
+    st.cast::<u8>().add(384).cast::<u64>().read_unaligned()
+}
 static mut RES: ResState = ResState([0; 568]);
 
 #[no_mangle]
@@ -1264,6 +1268,10 @@ pub unsafe extern "C" fn ns_initparse(msg: *const u8, len: c_int, h: *mut NsMsg)
             }
         }
     }
+    if p != eom {
+        fl::errno::set(90);
+        return -1;
+    }
     (*h).sect = 4; // ns_s_max
     (*h).rrnum = -1;
     (*h).msg_ptr = ptr::null();
@@ -1459,10 +1467,6 @@ pub unsafe extern "C" fn inet_nsap_ntoa(len: c_int, src: *const u8, dst: *mut c_
     let out = if dst.is_null() { ptr::addr_of_mut!(NSAP) as *mut c_char } else { dst };
     let n = len.clamp(0, 20) as usize;
     let mut p = out;
-    *p = b'0';
-    p = p.add(1);
-    *p = b'x';
-    p = p.add(1);
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     for i in 0..n {
         let b = *src.add(i);
@@ -1470,6 +1474,11 @@ pub unsafe extern "C" fn inet_nsap_ntoa(len: c_int, src: *const u8, dst: *mut c_
         p = p.add(1);
         *p = HEX[(b & 15) as usize];
         p = p.add(1);
+        // 47.0005.80FF: a dot after the first byte and after every second one from there
+        if i % 2 == 0 && i + 1 < n {
+            *p = b'.';
+            p = p.add(1);
+        }
     }
     *p = 0;
     out

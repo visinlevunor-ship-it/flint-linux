@@ -179,6 +179,35 @@ fn online_cpus() -> c_long {
     set.iter().map(|w| w.count_ones() as c_long).sum::<c_long>().max(1)
 }
 
+/// Size, ways and line size of the first level's caches for code and for data, the second level's,
+/// the third's and the fourth's
+#[cfg(target_arch = "x86_64")]
+unsafe fn cache(what: c_int) -> c_long {
+    use core::arch::x86_64::{__cpuid, __cpuid_count};
+    let (level, kind) = [(1, 2), (1, 1), (2, 3), (3, 3), (4, 3)][what as usize / 3];
+    // Intel says it in leaf 4, AMD in a leaf of its own.
+    let amd = __cpuid(0).ecx == 0x444d_4163;
+    let leaf = if amd { 0x8000_001d } else { 4 };
+    if __cpuid(leaf & 0x8000_0000).eax < leaf {
+        return 0;
+    }
+    for i in 0..16 {
+        let r = __cpuid_count(leaf, i);
+        if r.eax & 31 == 0 {
+            break;
+        }
+        if r.eax >> 5 & 7 == level && r.eax & 31 == kind {
+            let (ways, parts, line) = (c_long::from(r.ebx >> 22) + 1, c_long::from(r.ebx >> 12 & 1023) + 1, c_long::from(r.ebx & 4095) + 1);
+            return [ways * parts * line * (c_long::from(r.ecx) + 1), ways, line][what as usize % 3];
+        }
+    }
+    0
+}
+#[cfg(not(target_arch = "x86_64"))]
+unsafe fn cache(_what: c_int) -> c_long {
+    0
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn sysconf(name: c_int) -> c_long {
     let rlimit = |res: usize| -> c_long {
@@ -233,9 +262,12 @@ pub unsafe extern "C" fn sysconf(name: c_int) -> c_long {
         74 => 1_024,                            // _SC_THREAD_KEYS_MAX
         75 => 16_384,                           // _SC_THREAD_STACK_MIN
         89 => 700,                              // _SC_XOPEN_VERSION
-        // cache geometry: line sizes; sizes and ways unknown (0, as glibc says when it can't tell)
-        187 | 190 | 193 | 196 | 199 => 64,
-        185 | 186 | 188 | 189 | 191 | 192 | 194 | 195 | 197 | 198 => 0,
+        185..=199 => cache(name - 185),
+        // _SC_MINSIGSTKSZ and _SC_SIGSTKSZ: a signal's frame holds all registers there are.
+        249 | 250 => {
+            let least = getauxval(51).max(2048) as c_long;
+            if name == 249 { least } else { least * 4 }
+        }
         23 | 24 | 27 | 32 | 35 | 76 | 173 => -1, // no fixed limit (errno untouched)
         _ => {
             errno::set(errno::EINVAL);

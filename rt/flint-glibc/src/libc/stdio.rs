@@ -1648,7 +1648,12 @@ pub unsafe extern "C" fn tmpfile64() -> *mut FILE {
 #[no_mangle]
 pub unsafe extern "C" fn popen(cmd: *const c_char, mode: *const c_char) -> *mut FILE {
     let m = fl::mem::cstr(mode);
-    let reading = m.first() == Some(&b'r');
+    let reading = m.contains(&b'r');
+    if m.iter().any(|c| !matches!(c, b'r' | b'w' | b'e')) || reading == m.contains(&b'w') {
+        fl::errno::set(fl::errno::EINVAL);
+        return ptr::null_mut();
+    }
+    let keep = if m.contains(&b'e') { 0o2000000 } else { 0 };
     let mut fds = [0i32; 2];
     if fl::sys::sc2(fl::sys::PIPE2, fds.as_mut_ptr() as usize, 0o2000000) < 0 {
         return ptr::null_mut();
@@ -1670,6 +1675,9 @@ pub unsafe extern "C" fn popen(cmd: *const c_char, mode: *const c_char) -> *mut 
         fl::sys::sc1(fl::sys::EXIT_GROUP, 127);
     }
     fl::sys::sc1(fl::sys::CLOSE, theirs as usize);
+    if keep == 0 {
+        fl::sys::sc3(fl::sys::FCNTL, ours as usize, 2 /* F_SETFD */, 0);
+    }
     let f = new_file(ours, if reading { F_NO_WRITES } else { F_NO_READS });
     if !f.is_null() {
         (*own(f)).pid = pid as i32;

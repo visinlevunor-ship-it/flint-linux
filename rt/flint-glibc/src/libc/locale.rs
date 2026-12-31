@@ -2,6 +2,7 @@
 //! names and CODESET), multibyte and wide characters (UTF-8 and UTF-32), wide strings,
 //! iconv between the common Unicode and Latin encodings.
 
+use super::charsets::SETS;
 use super::string::{ctype_tables, umalloc};
 use crate::fl;
 use alloc::vec::Vec;
@@ -1190,8 +1191,8 @@ pub unsafe extern "C" fn wmemset(d: *mut wchar_t, c: wchar_t, n: size_t) -> *mut
 enum Enc {
     Utf8,
     Ascii,
-    Latin1,
-    Cp1252,
+    /// One of charsets::SETS
+    Set(u8),
     Utf16Le,
     Utf16Be,
     Utf16, // with BOM; big-endian unless the input's BOM says otherwise
@@ -1228,24 +1229,16 @@ fn parse_enc(name: &[u8]) -> Option<(Enc, bool, bool)> {
     let e = match &base[..] {
         b"UTF8" | b"" => Enc::Utf8,
         b"ASCII" | b"USASCII" | b"ANSIX3.41968" | b"646" | b"US" => Enc::Ascii,
-        b"ISO88591" | b"LATIN1" | b"L1" | b"ISO885915" | b"LATIN9" => Enc::Latin1,
-        b"CP1252" | b"WINDOWS1252" => Enc::Cp1252,
         b"UTF16LE" | b"UCS2LE" => Enc::Utf16Le,
         b"UTF16BE" | b"UCS2BE" => Enc::Utf16Be,
         b"UTF16" | b"UCS2" => Enc::Utf16,
         b"UTF32LE" | b"UCS4LE" | b"WCHART" => Enc::Utf32Le,
         b"UTF32BE" | b"UCS4BE" | b"UCS4" => Enc::Utf32Be,
         b"UTF32" => Enc::Utf32,
-        _ => return None,
+        n => Enc::Set(SETS.iter().position(|s| s.names.contains(&n))? as u8),
     };
     Some((e, translit, ignore))
 }
-
-static CP1252_HIGH: [u16; 32] = [
-    0x20AC, 0xFFFD, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0xFFFD,
-    0x017D, 0xFFFD, 0xFFFD, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A,
-    0x0153, 0xFFFD, 0x017E, 0x0178,
-];
 
 #[no_mangle]
 pub unsafe extern "C" fn iconv_open(to: *const c_char, from: *const c_char) -> *mut c_void {
@@ -1287,16 +1280,13 @@ unsafe fn dec(cv: &mut Iconv, s: &[u8]) -> Result<Option<(u32, usize)>, ()> {
         Enc::Ascii => {
             if s[0] < 128 { Ok(Some((s[0] as u32, 1))) } else { Err(()) }
         }
-        Enc::Latin1 => Ok(Some((s[0] as u32, 1))),
-        Enc::Cp1252 => {
-            let c = s[0];
-            if (0x80..0xa0).contains(&c) {
-                let u = CP1252_HIGH[(c - 0x80) as usize];
-                if u == 0xFFFD { Err(()) } else { Ok(Some((u as u32, 1))) }
-            } else {
-                Ok(Some((c as u32, 1)))
-            }
-        }
+        Enc::Set(i) => match s[0] {
+            c @ 0..=127 => Ok(Some((c.into(), 1))),
+            c => match SETS[usize::from(i)].high[usize::from(c - 128)] {
+                0 => Err(()),
+                u => Ok(Some((u.into(), 1))),
+            },
+        },
         Enc::Utf16Le | Enc::Utf16Be | Enc::Utf16 => {
             if s.len() < 2 {
                 return Ok(None);
@@ -1386,23 +1376,12 @@ fn enc(cv: &mut Iconv, c: u32, out: &mut [u8; 12]) -> Option<usize> {
             out[0] = c as u8;
             n = 1;
         }
-        Enc::Latin1 => {
-            if c >= 256 {
-                return None;
-            }
-            out[0] = c as u8;
+        Enc::Set(i) => {
+            out[0] = match c {
+                0..=127 => c as u8,
+                c => 128 + SETS[usize::from(i)].high.iter().position(|u| u32::from(*u) == c)? as u8,
+            };
             n = 1;
-        }
-        Enc::Cp1252 => {
-            if c < 0x80 || (0xa0..0x100).contains(&c) {
-                out[0] = c as u8;
-                n = 1;
-            } else if let Some(i) = CP1252_HIGH.iter().position(|&u| u as u32 == c && u != 0xFFFD) {
-                out[0] = 0x80 + i as u8;
-                n = 1;
-            } else {
-                return None;
-            }
         }
         Enc::Utf16Le | Enc::Utf16Be | Enc::Utf16 => {
             let be = cv.to != Enc::Utf16Le;

@@ -256,12 +256,69 @@ unsafe fn alloc_large(n: usize, align: usize) -> *mut u8 {
     m.add(off)
 }
 
+/// Blocks aligned to 64 KiB or more begin where a header would be, so they are kept in a list. (No
+/// other block has an address like that.)
+struct Aligned {
+    at: usize,
+    size: usize,
+    next: *mut Aligned,
+}
+static mut ALIGNED: *mut Aligned = ptr::null_mut();
+unsafe fn alloc_aligned(n: usize, align: usize) -> *mut u8 {
+    let Some(size) = n.max(1).checked_add(4095).map(|s| s & !4095) else { return ptr::null_mut() };
+    let Some(total) = size.checked_add(align) else { return ptr::null_mut() };
+    let note = imalloc(core::mem::size_of::<Aligned>()).cast::<Aligned>();
+    let m = sys::sc6(sys::MMAP, 0, total, 3, 0x22, usize::MAX, 0);
+    if note.is_null() || m < 0 {
+        ifree(note.cast());
+        return ptr::null_mut();
+    }
+    let (m, at) = (m as usize, (m as usize + align - 1) & !(align - 1));
+    if at > m {
+        sys::sc2(sys::MUNMAP, m, at - m);
+    }
+    if m + total > at + size {
+        sys::sc2(sys::MUNMAP, at + size, m + total - at - size);
+    }
+    let _g = LOCK.guard();
+    *note = Aligned { at, size, next: ALIGNED };
+    ALIGNED = note;
+    TOTALS.large += 1;
+    TOTALS.large_bytes += size;
+    at as *mut u8
+}
+/// The size of such a block; with `take` it is removed from the list.
+unsafe fn aligned(p: *mut u8, take: bool) -> Option<usize> {
+    let mut found = ptr::null_mut();
+    let size;
+    {
+        let _g = LOCK.guard();
+        let mut slot = ptr::addr_of_mut!(ALIGNED);
+        while !(*slot).is_null() && (**slot).at != p as usize {
+            slot = ptr::addr_of_mut!((**slot).next);
+        }
+        let a = *slot;
+        size = a.as_ref()?.size;
+        if take {
+            *slot = (*a).next;
+            found = a;
+            TOTALS.large -= 1;
+            TOTALS.large_bytes -= size;
+        }
+    }
+    ifree(found.cast());
+    Some(size)
+}
+
 unsafe fn span_of(p: *mut u8) -> *mut Span {
     (p as usize & !(SPAN - 1)) as *mut Span
 }
 
 /// Usable size of a live block.
 unsafe fn usable(p: *mut u8) -> usize {
+    if p as usize % SPAN == 0 {
+        return aligned(p, false).unwrap_or(0);
+    }
     let s = span_of(p);
     if (*s).kind == KIND_LARGE {
         s as usize + (*s).large_map - p as usize
@@ -310,6 +367,13 @@ pub unsafe extern "C" fn free(p: *mut u8) {
 
 pub unsafe fn ifree(p: *mut u8) {
     if p.is_null() {
+        return;
+    }
+    if p as usize % SPAN == 0 {
+        match aligned(p, true) {
+            Some(size) => sys::sc2(sys::MUNMAP, p as usize, size),
+            None => crate::imp::start::abort(),
+        };
         return;
     }
     let s = span_of(p);
@@ -362,9 +426,9 @@ pub unsafe fn irealloc(p: *mut u8, n: usize) -> *mut u8 {
     // realloc(p, 0) shrinks to an empty block and returns it, as musl does: programs check
     // for NULL to mean out of memory (Xorg's reallocarray of zero elements, say)
     let have = usable(p);
-    let s = span_of(p);
     // stays in place when it still fits and does not waste more than half the block
-    if n <= have && ((*s).kind == KIND_LARGE && n > MAX_SMALL || n * 2 > have || have <= 16) {
+    let large = p as usize % SPAN != 0 && (*span_of(p)).kind == KIND_LARGE;
+    if n <= have && (large && n > MAX_SMALL || n * 2 > have || have <= 16) {
         return p;
     }
     let q = imalloc(n);
@@ -383,8 +447,8 @@ pub unsafe extern "C" fn posix_memalign(out: *mut *mut u8, align: usize, n: usiz
     }
     let p = if align <= 16 {
         imalloc(n)
-    } else if align > SPAN / 2 {
-        ptr::null_mut()
+    } else if align >= SPAN {
+        alloc_aligned(n, align)
     } else if n + align <= MAX_SMALL {
         // a block big enough to hold an aligned run of n bytes; free() finds its start
         let b = imalloc(n + align);

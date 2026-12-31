@@ -717,25 +717,59 @@ pub unsafe extern "C" fn get_current_dir_name() -> *mut c_char {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn pathconf(_p: CP, name: c_int) -> c_long {
-    conf(name)
+pub unsafe extern "C" fn pathconf(p: CP, name: c_int) -> c_long {
+    if *p.cast::<u8>() == 0 {
+        fl::errno::set(2);
+        return -1;
+    }
+    conf(name, |b| sc2(137, p as usize, b), |b| sc2(4, p as usize, b))
 }
 #[no_mangle]
-pub unsafe extern "C" fn fpathconf(_fd: c_int, name: c_int) -> c_long {
-    conf(name)
+pub unsafe extern "C" fn fpathconf(fd: c_int, name: c_int) -> c_long {
+    if fd < 0 {
+        fl::errno::set(9);
+        return -1;
+    }
+    conf(name, |b| sc2(138, fd as usize, b), |b| sc2(5, fd as usize, b))
 }
-fn conf(name: c_int) -> c_long {
+/// A limit of a file or its file system: `statfs` and `stat` fill the buffer they get.
+unsafe fn conf(name: c_int, statfs: impl Fn(usize) -> isize, stat: impl Fn(usize) -> isize) -> c_long {
+    // type, block size, ..., longest name, piece size
+    let fs = || {
+        let mut b = [0i64; 15];
+        (statfs(b.as_mut_ptr() as usize) >= 0).then_some(b)
+    };
     match name {
-        0 => 127,   // _PC_LINK_MAX
-        1 => 255,   // _PC_MAX_CANON
-        2 => 255,   // _PC_MAX_INPUT
-        3 => 255,   // _PC_NAME_MAX
-        4 => 4096,  // _PC_PATH_MAX
-        5 => 4096,  // _PC_PIPE_BUF
-        6 => 1,     // _PC_CHOWN_RESTRICTED
-        7 => 1,     // _PC_NO_TRUNC
-        8 => 0,     // _PC_VDISABLE
-        _ => -1,
+        0 => match fs().map(|b| b[0]) {
+            None => -1,
+            Some(0xef53) => 65000,
+            Some(0x5846_5342) => 2_147_483_647,
+            Some(0xf2f5_2010 | 0x5215_7374) => 32000,
+            Some(_) => 127,
+        },
+        1 | 2 => 255,
+        3 => match fs() {
+            Some(b) => b[8],
+            None if fl::errno::get() == 38 => 255,
+            None => -1,
+        },
+        4 | 5 => 4096,
+        6 | 7 => 1,
+        8 => 0,
+        9 | 11 | 12 | 14 | 15 | 19 => -1,
+        10 => {
+            let mut b = [0u64; 18];
+            let kind = if stat(b.as_mut_ptr() as usize) < 0 { 0 } else { b[3] as u32 & 0o170000 };
+            if matches!(kind, 0o100000 | 0o60000) { 1 } else { -1 }
+        }
+        13 => 64,
+        16 => fs().map_or(-1, |b| b[1]),
+        17 | 18 => fs().map_or(-1, |b| if b[9] != 0 { b[9] } else { b[1] }),
+        20 => 1,
+        _ => {
+            fl::errno::set(22);
+            -1
+        }
     }
 }
 

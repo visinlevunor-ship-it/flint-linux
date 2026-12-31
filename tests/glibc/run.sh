@@ -15,7 +15,7 @@ trap 'rm -rf "$WORK"' EXIT
 bad=0
 for name in "$@"; do
     src=$HERE/$name.c
-    compare="diff -u"
+    compare="diff -a -u"
     if [ "$name" = vector ]; then
         src=$WORK/vector.c
         "$HERE/vector.py" > "$src"
@@ -64,7 +64,7 @@ for name in "$@"; do
         echo "FAIL $name (- glibc, + Flint)"
         head -60 "$WORK/diff"
         # Shown on the run's page, in pieces: one message holds 4 KB.
-        [ -z "${GITHUB_ACTIONS:-}" ] || grep -v '^ ' "$WORK/diff" | head -400 | cut -c1-250 | split -C 3800 - "$WORK/part."
+        [ -z "${GITHUB_ACTIONS:-}" ] || grep -a -v '^ ' "$WORK/diff" | head -400 | cut -c1-250 | split -C 3800 - "$WORK/part."
         for part in "$WORK"/part.*; do
             [ -f "$part" ] || continue
             printf '%s\n' "::error title=glibc $name::$(sed 's/%/%25/g' "$part" | tr '\n' '~' | sed 's/~/%0A/g')"
