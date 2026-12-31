@@ -576,3 +576,81 @@ fn config_lists_and_swaps_configurations_of_a_program() {
     assert!(!e.root("usr/bin/wm").exists());
     e.pkg(&["config", "remove", "wm"]).fails("not an installed configuration");
 }
+
+/// pkg with somebody's home directory, and answers typed in advance
+fn at_home(e: &Env, args: &[&str], typed: &str) -> Out {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut c = Command::new(BIN)
+        .args(["--root", &e.s("root"), "--repo", &e.s("repo")])
+        .args(args)
+        .env("HOME", e.p("home"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin.take().unwrap().write_all(typed.as_bytes()).unwrap();
+    let o = c.wait_with_output().unwrap();
+    Out { stdout: String::from_utf8_lossy(&o.stdout).into_owned(), stderr: String::from_utf8_lossy(&o.stderr).into_owned(), code: o.status.code().unwrap_or(-1) }
+}
+
+#[test]
+fn settings_of_a_program() {
+    let e = Env::new();
+    let dwm = "set color gradient #ffc94a What is in focus\nset gaps number:0:200 10 Space between windows\n";
+    let st = "set color gradient #ffc94a The cursor\nset background color #0b0b0c Behind the text\n";
+    e.publish("dwm", "name: dwm-1\nversion: 1\ndescription: gaps\nconfig-of: dwm\n", &[("usr/bin/dwm", "x\n", 0o755), ("usr/share/flint/settings/dwm", dwm, 0o644)]);
+    e.publish("st", "name: st-1\nversion: 1\ndescription: dark\nconfig-of: st\n", &[("usr/bin/st", "x\n", 0o755), ("usr/share/flint/settings/st", st, 0o644)]);
+    e.publish("ripgrep", "name: ripgrep\nversion: 1\n", &[("usr/bin/rg", "x\n", 0o755)]);
+    e.pkg(&["install", "dwm-1", "st-1"]).ok();
+    fs::create_dir_all(e.p("home")).unwrap();
+    let pkg = |line: &str| at_home(&e, &line.split(' ').collect::<Vec<_>>(), "");
+    let file = |n: &str| fs::read_to_string(e.p("home/.config/flint").join(n)).unwrap_or_default();
+
+    let l = pkg("config dwm");
+    assert!(l.ok().stdout.contains("dwm-1") && l.stdout.contains("gaps         10") && l.stdout.contains("ocean"), "{}", l.stdout);
+    pkg("config dwm set gaps 14").ok();
+    pkg("config dwm set color 1a1a2e -> e94560 45").ok();
+    assert!(file("dwm").contains("gaps 14\n") && file("dwm").contains("color #1a1a2e #e94560 45\n"), "{}", file("dwm"));
+    pkg("config all install theme forest").ok();
+    assert!(file("st").contains("background #101a12") && file("dwm").contains("gaps 14"));
+    pkg("config all set gaps 3").ok();
+    assert!(file("dwm").contains("gaps 3\n") && !file("st").contains("gaps"));
+
+    // Mistakes are asked about, and nobody is there to say yes.
+    for (typed, meant) in [
+        ("dwm config set gaps 10", "pkg config dwm set gaps 10"),
+        ("config set dwm gaps 10", "pkg config dwm set gaps 10"),
+        ("config dwm gaps 10", "pkg config dwm set gaps 10"),
+        ("config dwm gaps set 10", "pkg config dwm set gaps 10"),
+        ("config dmw set gaps 10", "pkg config dwm set gaps 10"),
+        ("config dwm ste gaps 10", "pkg config dwm set gaps 10"),
+        ("config dwm set gasp 10", "pkg config dwm set gaps 10"),
+        ("config dwm install ocean", "pkg config dwm install theme ocean"),
+        ("config all install theme ocaen", "pkg config all install theme ocean"),
+        ("install ripgrpe", "pkg install ripgrep"),
+        ("ripgrep install", "pkg install ripgrep"),
+        ("remove dwm1", "pkg remove dwm-1"),
+    ] {
+        let o = pkg(typed);
+        o.fails(&format!("Did you mean: {meant}\n"));
+    }
+    assert!(file("dwm").contains("gaps 3\n"), "nothing changes without a yes");
+    pkg("config dwm set gaps").fails("needs a value");
+    pkg("config dwm set color").fails("needs quotes");
+    pkg("config vim set gaps 1").fails("These programs do: dwm, st");
+
+    pkg("config dwm reset gaps").ok();
+    assert!(!file("dwm").contains("gaps"));
+    pkg("config dwm set gaps 5").ok();
+    // delete wants two yeses
+    for (typed, gone) in [("", false), ("Y\n", false), ("Y\nn\n", false), ("n\nY\n", false), ("Y\nY\n", true)] {
+        let o = at_home(&e, &["config", "dwm", "delete"], typed);
+        assert_eq!(o.ok().stdout.contains("are deleted"), gone, "{typed:?}: {}", o.stdout);
+        assert_eq!(file("dwm").is_empty(), gone);
+    }
+    assert!(!e.p("home/.config/flint/dwm.old").exists());
+    assert!(e.root("usr/bin/dwm").exists(), "the program stays");
+    assert!(!file("st").is_empty(), "other programs' settings stay");
+}

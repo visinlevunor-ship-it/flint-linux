@@ -8,6 +8,8 @@ mod pack;
 mod paths;
 mod remote;
 mod resolve;
+mod settings;
+mod suggest;
 mod tar;
 mod version;
 
@@ -45,8 +47,14 @@ const USAGE: &str = "usage: pkg [--root DIR] [--repo DIR-OR-URL]... [-n|--dry-ru
   build SRC [OUT]     build NAME-VERSION.fpk from SRC/control and SRC/files
   index DIR           write DIR/INDEX for the packages in DIR
   kernels             list kernels; kernels install|remove|default FLAVOR (zen, lts, ...)
-  config [PROGRAM]    list configurations (e.g. dwm-flint for dwm); config install NAME
-                      swaps the installed configuration of that program for NAME
+  config [PROGRAM]    list configurations and settings (try: pkg config dwm)
+    config install NAME                   use another configuration of a program
+    config PROGRAM install theme NAME     change its colors and wallpaper together
+    config PROGRAM set KEY VALUE          one setting: gaps 10, color ff5577, or two
+                                          colors for a gradient: color 1a1a2e e94560 45
+    config PROGRAM reset [KEY]            back to the default
+    config PROGRAM delete                 delete your settings (asks twice)
+                                          (PROGRAM can be: all)
   key new NAME [DIR]  make a signing key pair: DIR/NAME.key (secret) and DIR/NAME.pub
   sign DIR KEYFILE    sign DIR/INDEX, writing DIR/INDEX.sig
 
@@ -234,8 +242,19 @@ fn run(argv: Vec<String>) -> Result<i32, String> {
         eprintln!("{USAGE}");
         return Ok(2);
     };
+    if !suggest::COMMANDS.contains(&cmd) && cmd != "del" {
+        eprintln!("pkg: unknown command '{cmd}'");
+        let Some(meant) = suggest::command(&args[i..]) else {
+            eprintln!("See: pkg help");
+            return Ok(2);
+        };
+        if !suggest::ask(&meant) {
+            return Ok(2);
+        }
+        return run([&["pkg".to_string()][..], &args[..i], &meant[..]].concat());
+    }
     let rest = &args[i + 1..];
-    if let Some(bad) = rest.iter().find(|a| a.starts_with('-') && a.len() > 1) {
+    if let Some(bad) = rest.iter().find(|a| a.starts_with('-') && a.len() > 1 && *a != "->") {
         return Err(format!("options go before the command: '{bad}'"));
     }
     let db = Db::open(&o.root);
@@ -361,7 +380,20 @@ fn config_cmd(o: &Opts, rest: &[String], db: &Db) -> Result<i32, String> {
         all.dedup_by(|a, b| a.name == b.name);
         all
     };
-    let usage = "usage: pkg config [list] [PROGRAM]\n       pkg config install NAME\n       pkg config remove NAME";
+    let usage = "usage: pkg config [PROGRAM]
+       pkg config install NAME
+       pkg config remove NAME
+       pkg config PROGRAM install theme NAME
+       pkg config PROGRAM set KEY VALUE
+       pkg config PROGRAM reset [KEY]
+       pkg config PROGRAM delete";
+    if let Some(status) = settings_cmd(o, rest, &installed)? {
+        return match status {
+            Next::Done => Ok(0),
+            Next::Declined => Ok(2),
+            Next::Run(words) => again(&words.iter().map(String::as_str).collect::<Vec<_>>()),
+        };
+    }
     match (rest.first().map(String::as_str), rest.get(1).map(String::as_str), rest.len()) {
         (None, _, _) | (Some("list"), _, 1 | 2) => config_list(o, &installed, available(o), rest.get(1).map(String::as_str)),
         (Some("install"), Some(name), 2) => {
@@ -403,9 +435,159 @@ fn config_cmd(o: &Opts, rest: &[String], db: &Db) -> Result<i32, String> {
             }
             again(&["remove", name])
         }
-        (Some(prog), None, 1) if prog != "install" && prog != "remove" => config_list(o, &installed, available(o), Some(prog)),
+        (Some(prog), None, 1) if prog != "install" && prog != "remove" => {
+            let found = settings::load(&o.root, prog)?;
+            let all = available(o);
+            // A program can have settings without having several configurations.
+            let several = found.is_none() || all.iter().chain(&installed).any(|c| c.config_of.as_deref() == Some(prog));
+            let status = if several { config_list(o, &installed, all, Some(prog))? } else { 0 };
+            if let Some(p) = found {
+                if several {
+                    println!();
+                }
+                settings::show(&o.root, &p, &settings::Home::find()?);
+                return Ok(0);
+            }
+            Ok(status)
+        }
         _ => Err(usage.into()),
     }
+}
+
+enum Next {
+    Done,
+    Declined,
+    Run(Vec<String>),
+}
+
+/// The part of `pkg config` that changes settings: `PROGRAM set|install theme|reset|delete ...`. None if the
+/// words are not about that.
+fn settings_cmd(o: &Opts, words: &[String], installed: &[control::Control]) -> Result<Option<Next>, String> {
+    use settings::Trouble;
+    const VERBS: [&str; 4] = ["set", "install", "reset", "delete"];
+    let programs = settings::programs(&o.root);
+    let known = |w: &str| w == "all" || programs.iter().any(|p| p == w) || installed.iter().any(|c| c.config_of.as_deref() == Some(w));
+    let meant = |v: Vec<String>| -> Result<Option<Next>, String> { Ok(Some(if suggest::ask(&v) { Next::Run(v) } else { Next::Declined })) };
+    let line = |parts: &[&[String]]| [&["config".to_string()][..], &parts.concat()].concat();
+    let (Some(first), more) = (words.first(), words.get(1..).unwrap_or(&[])) else { return Ok(None) };
+    if matches!(first.as_str(), "list" | "install" | "remove") && more.len() <= 1 {
+        return Ok(None); // configurations, below
+    }
+    if !known(first) {
+        // "set dwm gaps 10"
+        if let Some(i) = more.iter().take(3).position(|w| known(w)) {
+            let mut v = words.to_vec();
+            let p = v.remove(i + 1);
+            return meant(line(&[&[p], &v]));
+        }
+        let names: Vec<&str> = programs.iter().map(String::as_str).chain(["all"]).collect();
+        if let Some(p) = suggest::closest(first, names.iter().copied()) {
+            return meant(line(&[&[p.to_string()], more]));
+        }
+        if more.is_empty() {
+            return Ok(None);
+        }
+        return Err(if programs.is_empty() {
+            "no installed program has settings yet. See what there is: pkg config".into()
+        } else {
+            format!("{first} has no settings. These programs do: {}", programs.join(", "))
+        });
+    }
+    let Some(verb) = more.first().map(String::as_str) else {
+        if first == "all" {
+            return Err("pkg config all goes with: install theme NAME, set KEY VALUE, reset, delete".into());
+        }
+        return Ok(None); // the overview
+    };
+    let args = &more[1..];
+    let loaded: Vec<settings::Program> = if first == "all" {
+        programs.iter().filter_map(|p| settings::load(&o.root, p).transpose()).collect::<Result<_, _>>()?
+    } else {
+        settings::load(&o.root, first)?.into_iter().collect()
+    };
+    // `dwm install dwm-1`: a configuration, not a theme
+    if verb == "install" && args.first().is_some_and(|a| a != "theme") && args.len() == 1 {
+        let home = settings::Home::find()?;
+        if home.themes(&o.root).iter().any(|t| t.0 == args[0]) {
+            return meant(line(&[&[first.clone(), "install".into(), "theme".into()], args]));
+        }
+        return Ok(Some(Next::Run(line(&[&["install".to_string()], args]))));
+    }
+    if loaded.is_empty() {
+        return Err(format!("this configuration of {first} has no settings. One that does: pkg config {first}"));
+    }
+    if !VERBS.contains(&verb) && verb != "theme" {
+        if let Some(i) = args.iter().take(3).position(|w| VERBS.contains(&w.as_str())) {
+            let mut v = more.to_vec();
+            let w = v.remove(i + 1);
+            return meant(line(&[&[first.clone(), w], &v])); // "dwm gaps set 10"
+        }
+        if loaded.iter().any(|p| p.settings.iter().any(|s| s.key == verb)) {
+            return meant(line(&[&[first.clone(), "set".into()], more])); // "dwm gaps 10"
+        }
+        if let Some(v) = suggest::closest(verb, VERBS) {
+            return meant(line(&[&[first.clone(), v.to_string()], args]));
+        }
+        return Err(format!("pkg config {first} goes with: install theme NAME, set KEY VALUE, reset, delete"));
+    }
+    if o.dry_run {
+        println!("dry run: nothing was changed");
+        return Ok(Some(Next::Done));
+    }
+    let home = settings::Home::find()?;
+    let mut changed = 0;
+    for p in &loaded {
+        let result = match verb {
+            "set" => {
+                // "all": those that don't have the setting are left alone.
+                if first == "all" && args.first().is_some_and(|k| loaded.iter().any(|p| p.settings.iter().any(|s| s.key == *k)) && !p.settings.iter().any(|s| s.key == *k)) {
+                    continue;
+                }
+                settings::set(p, &home, args)
+            }
+            "reset" => settings::reset(p, &home, args.first()),
+            "delete" => settings::delete(p, &home),
+            _ => {
+                let name = if verb == "theme" { args.first() } else { args.get(1) };
+                match name {
+                    Some(n) => settings::install_theme(&o.root, p, &home, n),
+                    None => Err(Trouble::Error(format!("which theme? There are: {}", home.themes(&o.root).iter().map(|t| t.0.as_str()).collect::<Vec<_>>().join(", ")))),
+                }
+            }
+        };
+        match result {
+            Ok(()) => changed += 1,
+            Err(Trouble::Meant(mut v)) => {
+                if first == "all" {
+                    v[1] = "all".into();
+                }
+                return meant(v);
+            }
+            Err(Trouble::Error(e)) => return Err(e),
+        }
+    }
+    if changed == 0 {
+        return Err("nothing to change".into());
+    }
+    Ok(Some(Next::Done))
+}
+
+/// Package names with typos: ask, and go on with the right ones. None: that was not it.
+fn corrected(cmd: &str, names: &[String], known: &[String]) -> Option<Vec<String>> {
+    let fixed: Vec<String> = names
+        .iter()
+        .map(|n| {
+            let plain = !n.contains(['<', '>', '=', '/']) && !n.ends_with(".fpk");
+            if !plain || known.contains(n) { n.clone() } else { suggest::closest(n, known.iter().map(String::as_str)).map_or_else(|| n.clone(), String::from) }
+        })
+        .collect();
+    if fixed == names {
+        return Some(fixed);
+    }
+    for (n, _) in names.iter().zip(&fixed).filter(|(a, b)| a != b) {
+        eprintln!("pkg: there is no package '{n}'");
+    }
+    suggest::ask(&[&[cmd.to_string()][..], &fixed[..]].concat()).then_some(fixed)
 }
 
 fn config_list(o: &Opts, installed: &[control::Control], available: Vec<control::Control>, only: Option<&str>) -> Result<i32, String> {
@@ -460,8 +642,13 @@ fn command(o: &Opts, cmd: &str, rest: &[String], db: &Db) -> Result<i32, String>
             if rest.is_empty() {
                 return Err("usage: pkg install PKG...".into());
             }
+            // Typos can only be told from the package lists; those are fetched here only if none is there yet.
+            let _ = if rest.iter().any(|a| !a.ends_with(".fpk")) { refresh(&o, false) } else { Ok(()) };
+            let mut known: Vec<String> = repos(&o).unwrap_or_default().iter().flat_map(|r| r.entries.iter().map(|e| e.control.name.clone())).collect();
+            known.extend(db.all()?.into_iter().map(|i| i.control.name));
+            let Some(rest) = corrected("install", rest, &known) else { return Ok(2) };
             let mut reqs = Vec::new();
-            for a in rest {
+            for a in &rest {
                 if a.ends_with(".fpk") || (a.contains('/') && Path::new(a).is_file()) {
                     reqs.push(Request::File(PathBuf::from(a), pack::read_control(Path::new(a))?));
                 } else {
@@ -531,6 +718,9 @@ fn command(o: &Opts, cmd: &str, rest: &[String], db: &Db) -> Result<i32, String>
             if rest.is_empty() {
                 return Err("usage: pkg remove PKG...".into());
             }
+            let known: Vec<String> = db.all()?.into_iter().map(|i| i.control.name).collect();
+            let Some(rest) = corrected("remove", rest, &known) else { return Ok(2) };
+            let rest = &rest[..];
             do_remove(&o, rest, &db.all()?)?;
         }
         "autoremove" => {

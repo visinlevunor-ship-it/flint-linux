@@ -43,6 +43,8 @@ Configurations are numbered: `dwm-1`, `dwm-2`... (`dwm` itself is the program as
 ships it). To publish one, give its package `config-of: dwm` in the control file and the same files
 as the other configurations of dwm (`/usr/bin/dwm` here); `pkg config install` swaps them.
 
+Colors, wallpaper, gaps and themes don't need another configuration: see [Make it yours](config.md).
+
 ## Making packages
 
 A package source is a directory with a `control` file and a `files/` tree, which is installed
