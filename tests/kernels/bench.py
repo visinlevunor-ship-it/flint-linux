@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare kernels: bench.py ROUNDS INITRD NAME=VMLINUZ NAME=VMLINUZ...
+"""Compare kernels: bench.py ROUNDS INITRD NAME=VMLINUZ NAME="VMLINUZ more words for its command line"...
 
 Every round starts each kernel once in QEMU, in another order each time, so that a slow moment of the machine
 does not always hit the same one. Prints the middle value of all rounds, how far they spread, and the
@@ -14,11 +14,13 @@ names = list(kernels)
 for r in range(rounds):
     for name in names[r % len(names):] + names[:r % len(names)]:
         p = subprocess.run(["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-smp", os.environ.get("CPUS", "3"), "-m", "2G", "-nographic", "-no-reboot", "-nic", "none",
-                            "-kernel", kernels[name], "-initrd", initrd, "-append", "console=ttyS0 quiet panic=-1"],
+                            "-kernel", kernels[name].split()[0], "-initrd", initrd, "-append", " ".join(["console=ttyS0 quiet panic=-1", *kernels[name].split()[1:]])],
                            capture_output=True, text=True, errors="replace", timeout=240, stdin=subprocess.DEVNULL)
         if "\nEND" not in p.stdout.replace("\r", ""):
             print(f"{name}, round {r + 1}: did not finish\n{p.stdout[-1500:]}")
             continue
+        for problem in re.findall(r"cannot set .*", p.stdout):
+            print(f"{name}: {problem}")
         version[name] = re.search(r"KERNEL (\S+)", p.stdout)[1]
         for test, value, unit in re.findall(r"RESULT (\S+) (\S+) (\S+)", p.stdout):
             got[name].setdefault((test, unit), []).append(float(value))

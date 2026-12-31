@@ -270,6 +270,23 @@ fn main() {
             mount(kind.as_ptr(), to.as_ptr(), kind.as_ptr(), 0, std::ptr::null());
         }
     }
+    // Settings to try, from the kernel's command line: set:/path=value, and slack=NANOSECONDS (how much later
+    // than asked a sleeping program may be woken, so that several can share one interrupt)
+    unsafe {
+        mount(c"debugfs".as_ptr().cast(), c"/sys/kernel/debug".as_ptr().cast(), c"debugfs".as_ptr().cast(), 0, std::ptr::null());
+    }
+    for w in fs::read_to_string("/proc/cmdline").unwrap_or_default().split_whitespace() {
+        if let Some((path, value)) = w.strip_prefix("set:").and_then(|s| s.split_once('=')) {
+            if let Err(e) = fs::write(path, value) {
+                println!("cannot set {path}: {e}");
+            }
+        } else if let Some(n) = w.strip_prefix("slack=").and_then(|n| n.parse::<u64>().ok()) {
+            extern "C" {
+                fn prctl(what: i32, ...) -> i32;
+            }
+            unsafe { prctl(29, n) };
+        }
+    }
     // The network's loopback interface: "up" through an ioctl
     unsafe {
         extern "C" {
