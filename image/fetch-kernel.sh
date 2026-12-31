@@ -39,13 +39,14 @@ f333f7c1525949720b87e67dfee80e129ffff33d61fa97050428cd720392563c pool/main/l/lin
 f417c24bcf4d0e8d2f4a4d696ab14f8bffa8ffc9870b31f3d63aea0b73cdfa8b pool/main/l/linux-firmware-intel-graphics/linux-firmware-intel-graphics_20261110.git69e51bb2-0ubuntu1_all.deb firmware
 "
 
+# A stalled connection counts as failed, so the other mirror gets its turn.
 download() { # URL OUT
     if command -v fetch >/dev/null 2>&1; then
-        fetch -q -o "$2" "$1"
+        fetch -q -T 30 -o "$2" "$1"
     elif command -v curl >/dev/null 2>&1; then
-        curl -fsSL -o "$2" "$1"
+        curl -fsSL --connect-timeout 20 --speed-limit 10000 --speed-time 30 --retry 2 -o "$2" "$1"
     elif command -v wget >/dev/null 2>&1; then
-        wget -q -O "$2" "$1"
+        wget -q --timeout=30 --tries=3 -O "$2" "$1"
     else
         echo "need fetch, curl or wget" >&2
         exit 1
