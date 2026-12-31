@@ -4,11 +4,12 @@
 
 **A Linux distro with its entire userland written from scratch in Rust.**
 
-The kernel is Linux, for now in Ubuntu's build. Everything else (bootloader, init, shell,
-core tools, package manager, networking, TLS, installer) is Flint's own code.
+The kernel is Linux: kernel.org's source with Flint's own patches and settings, called
+[linux-gravel](kernels/gravel). Everything else (bootloader, init, shell, core tools, package
+manager, networking, TLS, installer) is Flint's own code.
 
 [![Patreon](https://img.shields.io/badge/Patreon-support%20Flint-f96854?logo=patreon&logoColor=white)](https://www.patreon.com/c/FlintLinux/membership)
-![version](https://img.shields.io/badge/version-1.2-orange)
+![version](https://img.shields.io/badge/version-1.3-orange)
 ![status](https://img.shields.io/badge/status-early%20development-yellow)
 
 <img src="docs/assets/flint.gif" alt="Flint boots, installs fastfetch and runs it" width="720">
@@ -36,7 +37,9 @@ core tools, package manager, networking, TLS, installer) is Flint's own code.
 - **Installs next to your other OS**, or takes over the whole disk.
 - **Updates in one command.** `flint-update` updates the system and every package.
 - **Signed packages.** Packages come over HTTPS, and the package lists are Ed25519-signed.
-  Kernels are packages too: `zen`, `lts` and `upstream`.
+  Kernels are packages too: `ubuntu`, `zen` and `lts`.
+- **A desktop if you want one.** `flint-install` sets up dwm, also without a network, and
+  [`pkg config`](docs/config.md) changes its colors, gradients, wallpaper and gaps while it runs.
 
 ## Try it
 
@@ -59,7 +62,8 @@ rt/flint-glibc/build.sh rt/target/glibc    # the loader for programs built for g
 (cd boot && cargo build --release --target x86_64-unknown-uefi)
 cargo build --release -p flint-mkimage -p flint-pkg
 
-image/fetch-kernel.sh     # Linux 7.0 + firmware, checksummed
+image/fetch-kernel.sh     # linux-gravel + firmware, checksummed
+image/fetch-packages.sh   # the desktop, for flint-install (optional)
 image/build-disk.sh       # -> target/flint.img
 ```
 
@@ -80,7 +84,7 @@ both passwords, the computer's name, the time zone and a Wi-Fi network.
 image/build-disk.sh --live    # -> target/flint-live.img (+ target/flint-live.iso with xorriso)
 ```
 
-- It is only as big as its files (about 270 MB), with no data partition, and it never makes
+- It is only as big as its files (about 350 MB), with no data partition, and it never makes
   one, so nothing on it is sized to the stick.
 - Every boot menu entry says **Live** and boots with `flint.live=1`. The stick is mounted
   read-only, and everything you change lives in RAM and is gone after a reboot. The login
@@ -131,7 +135,7 @@ suspend                           # and /sbin/poweroff, /sbin/reboot: no root ne
 - **USB sticks and SD cards are mounted** at `/media/LABEL` when plugged in. Run
   `umount /media/LABEL` before pulling one out.
 
-The [package repository](https://github.com/visinlevunor-ship-it/flint-packages) has 34 static
+The [package repository](https://github.com/visinlevunor-ship-it/flint-packages) has about 200
 packages, including **zsh, bash, neovim, tmux, git, curl, openssh, rsync, ripgrep, fd, bat, eza,
 fzf, zoxide, jq, btop, htop** and **fastfetch**.
 
@@ -160,7 +164,7 @@ To boot without saving anything to the stick, pick **Flint Linux Live** in the b
 
 ## Status
 
-**1.2, early development.** Flint is tested in QEMU, and reports from real hardware are very welcome.
+**1.3, early development.** Flint is tested in QEMU, and reports from real hardware are very welcome.
 
 Not there yet:
 - NVIDIA at full speed: cards use the open nouveau driver, and nobody has reported trying it on a
