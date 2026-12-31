@@ -498,7 +498,7 @@ mod jpeg {
 
     fn paint(parts: Vec<Part>, quant: &[[i32; 64]; 4], width: usize, height: usize, adobe: Option<u8>) -> Picture {
         let cosines: [[f32; 8]; 8] = std::array::from_fn(|x| {
-            std::array::from_fn(|u| ((2 * x + 1) as f32 * u as f32 * std::f32::consts::PI / 16.0).cos() * if u == 0 { 0.5f32.sqrt() / 2.0 } else { 0.5 })
+            std::array::from_fn(|u| ((2 * x + 1) as f64 * u as f64 * std::f64::consts::PI / 16.0).cos() as f32 * if u == 0 { 0.5f32.sqrt() / 2.0 } else { 0.5 })
         });
         let (hm, vm) = most(&parts);
         let planes: Vec<(Vec<u8>, usize, usize, f32, f32)> = parts
