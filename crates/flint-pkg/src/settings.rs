@@ -56,7 +56,6 @@ const THEMES: &[(&str, &str, &str)] = &[
     ("mono", "black and white", "color #ffffff\nbackground #000000\ntext #cccccc\nborder #333333\nwallpaper #000000"),
     ("ocean", "blue gradients", "color #4cc9f0 #4361ee 45\nbackground #0b132b\ntext #d7e3fc\nborder #1c2541\nwallpaper #0b132b #1b4965 #5fa8d3 60"),
     ("forest", "green gradients", "color #a7c957 #386641 45\nbackground #101a12\ntext #e6efe0\nborder #2b3a2d\nwallpaper #0f1f14 #2d6a4f #95d5b2 60"),
-    ("sunset", "orange to purple", "color #ff9e00 #ff006e 45\nbackground #1a0b1e\ntext #ffe8dc\nborder #3c1a3d\nwallpaper #240046 #9d4edd #ff6d00 75"),
 ];
 
 const NAMES: &[(&str, &str)] = &[

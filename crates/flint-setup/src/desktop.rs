@@ -160,7 +160,7 @@ mod tests {
         let mut never = |_: &str| -> Result<String, String> { panic!("asked") };
         assert_eq!(choose(&w(Some("none"), None, None), false, &mut never), Ok(None));
         assert_eq!(choose(&w(None, None, None), true, &mut never).unwrap().unwrap().packages, ["dwm-1", "st-1"]);
-        assert_eq!(choose(&w(Some("dwm"), Some("flint"), Some("sunset")), false, &mut never).unwrap().unwrap().theme.as_deref(), Some("sunset"));
+        assert_eq!(choose(&w(Some("dwm"), Some("flint"), Some("forest")), false, &mut never).unwrap().unwrap().theme.as_deref(), Some("forest"));
         assert!(choose(&w(Some("kde"), None, None), false, &mut never).is_err());
         assert!(choose(&w(None, Some("plain"), Some("ocean")), true, &mut never).is_err());
     }

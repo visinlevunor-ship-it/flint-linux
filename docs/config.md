@@ -32,8 +32,8 @@ installed, with its default look.
 
 ## Themes
 
-`flint` (gold on black, the default), `light`, `mono`, `ocean`, `forest` and `sunset`. The last three
-have gradients.
+`flint` (gold on black, the default), `light`, `mono`, `ocean` and `forest`. The last two have
+gradients.
 
 Your own theme is a small text file, `~/.config/flint/themes/NAME`:
 
