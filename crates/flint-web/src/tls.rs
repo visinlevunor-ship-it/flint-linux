@@ -273,7 +273,7 @@ impl TlsStream {
             return Err(err(format!("unexpected cipher suite {suite:#06x}")));
         }
         at += 3; // suite + compression
-        let ext_len = usize::from(u16::from_be_bytes([b[at], b[at + 1]]));
+        let ext_len = b.get(at..at + 2).map(|l| usize::from(l[0]) << 8 | usize::from(l[1])).ok_or_else(|| err("short ServerHello"))?;
         at += 2;
         let exts = b.get(at..at + ext_len).ok_or_else(|| err("short ServerHello extensions"))?;
         let (mut version_ok, mut server_key) = (false, None);
