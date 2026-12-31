@@ -769,24 +769,66 @@ pub unsafe extern "C" fn pvalloc(n: size_t) -> P {
 }
 #[no_mangle]
 pub unsafe extern "C" fn malloc_trim(_pad: size_t) -> c_int {
-    0
+    fl::malloc::trim().into()
 }
-#[no_mangle]
-pub unsafe extern "C" fn malloc_stats() {}
-#[no_mangle]
-pub unsafe extern "C" fn mallopt(_p: c_int, _v: c_int) -> c_int {
-    1
+/// arena, ordblks, smblks, hblks, hblkhd, usmblks, fsmblks, uordblks, fordblks, keepcost
+unsafe fn heap() -> [usize; 10] {
+    let t = fl::malloc::totals();
+    [t.small_pages, t.small_free_blocks, 0, t.large, t.large_bytes, 0, 0, t.small_used, t.small_pages - t.small_used, t.spare]
 }
 #[no_mangle]
 pub unsafe extern "C" fn mallinfo(out: *mut [c_int; 10]) -> *mut [c_int; 10] {
-    // returned in memory (struct of 10 ints): all zero
-    *out = [0; 10];
+    *out = heap().map(|v| v as c_int);
     out
 }
 #[no_mangle]
 pub unsafe extern "C" fn mallinfo2(out: *mut [usize; 10]) -> *mut [usize; 10] {
-    *out = [0; 10];
+    *out = heap();
     out
+}
+#[no_mangle]
+pub unsafe extern "C" fn malloc_stats() {
+    let t = fl::malloc::totals();
+    let s = alloc::format!(
+        "Arena 0:\nsystem bytes     = {:10}\nin use bytes     = {:10}\nTotal (incl. mmap):\nsystem bytes     = {:10}\nin use bytes     = {:10}\nmax mmap regions = {:10}\nmax mmap bytes   = {:10}\n",
+        t.small_pages, t.small_used, t.small_pages + t.large_bytes, t.small_used + t.large_bytes, t.most_large, t.most_large_bytes
+    );
+    super::stdio::put_bytes(super::stdio::stderr_file(), s.as_bytes());
+}
+/// The same as XML, for malloc_info's readers. This heap has one arena and no bins of freed blocks to
+/// list by size.
+#[no_mangle]
+pub unsafe extern "C" fn malloc_info(options: c_int, f: *mut super::stdio::FILE) -> c_int {
+    if options != 0 {
+        return 22;
+    }
+    let t = fl::malloc::totals();
+    let free = t.small_pages - t.small_used;
+    let rest = alloc::format!(
+        "<total type=\"fast\" count=\"0\" size=\"0\"/>\n<total type=\"rest\" count=\"{}\" size=\"{free}\"/>\n", t.small_free_blocks
+    );
+    let system = alloc::format!(
+        "<system type=\"current\" size=\"{0}\"/>\n<system type=\"max\" size=\"{0}\"/>\n<aspace type=\"total\" size=\"{0}\"/>\n<aspace type=\"mprotect\" size=\"{0}\"/>\n", t.small_pages
+    );
+    let s = alloc::format!(
+        "<malloc version=\"1\">\n<heap nr=\"0\">\n<sizes>\n</sizes>\n{rest}{system}</heap>\n{rest}<total type=\"mmap\" count=\"{}\" size=\"{}\"/>\n{system}</malloc>\n", t.large, t.large_bytes
+    );
+    let _l = super::stdio::locked(f);
+    super::stdio::put_bytes(f, s.as_bytes());
+    0
+}
+/// Most of these tune glibc's own heap; this one has nothing to tune, so they change nothing.
+#[no_mangle]
+pub unsafe extern "C" fn mallopt(p: c_int, v: c_int) -> c_int {
+    match p {
+        // M_PERTURB
+        -6 => fl::malloc::PERTURB = v as u8,
+        // M_MXFAST and M_MMAP_THRESHOLD have limits.
+        1 if v as u32 > 160 => return 0,
+        -3 if v as u32 > 1 << 25 => return 0,
+        _ => {}
+    }
+    1
 }
 
 // --- processes ------------------------------------------------------------------------------

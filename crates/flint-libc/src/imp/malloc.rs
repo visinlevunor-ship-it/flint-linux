@@ -43,6 +43,57 @@ const EMPTY: Class = Class { partial: ptr::null_mut(), spare: ptr::null_mut() };
 static mut CLASSES: [Class; NCLASS] = [EMPTY; NCLASS];
 
 /// Size classes: 16..128 in steps of 16, then four steps per doubling up to 16 KiB.
+/// What the heap holds: pages for small blocks and how many of their bytes are in use, large blocks
+/// and their bytes, and the most there ever was of these two.
+#[derive(Clone, Copy)]
+pub struct Totals {
+    pub small_pages: usize,
+    pub small_used: usize,
+    pub small_free_blocks: usize,
+    pub large: usize,
+    pub large_bytes: usize,
+    pub most_large: usize,
+    pub most_large_bytes: usize,
+    pub spare: usize,
+}
+static mut TOTALS: Totals = Totals { small_pages: 0, small_used: 0, small_free_blocks: 0, large: 0, large_bytes: 0, most_large: 0, most_large_bytes: 0, spare: 0 };
+/// glibc's M_PERTURB: fill new blocks with the opposite of this byte, and freed ones with it.
+pub static mut PERTURB: u8 = 0;
+
+pub fn totals() -> Totals {
+    let _g = LOCK.guard();
+    // SAFETY: under the lock.
+    unsafe {
+        let mut t = TOTALS;
+        for class in (*ptr::addr_of!(CLASSES)).iter() {
+            t.spare += if class.spare.is_null() { 0 } else { SPAN };
+            let mut s = class.partial;
+            while !s.is_null() {
+                t.small_free_blocks += ((*s).capacity - (*s).used) as usize;
+                s = (*s).next;
+            }
+        }
+        t
+    }
+}
+/// Give back to the kernel what is only kept in reserve. True if there was anything.
+pub fn trim() -> bool {
+    let _g = LOCK.guard();
+    let mut any = false;
+    // SAFETY: under the lock; a spare span has no blocks in use.
+    unsafe {
+        for c in &mut *ptr::addr_of_mut!(CLASSES) {
+            if !c.spare.is_null() {
+                sys::sc2(sys::MUNMAP, c.spare as usize, SPAN);
+                c.spare = ptr::null_mut();
+                TOTALS.small_pages -= SPAN;
+                any = true;
+            }
+        }
+    }
+    any
+}
+
 fn class_size(c: usize) -> usize {
     if c < 8 {
         (c + 1) * 16
@@ -122,6 +173,7 @@ unsafe fn alloc_small(c: usize) -> *mut u8 {
                 return ptr::null_mut();
             }
             s = m as *mut Span;
+            TOTALS.small_pages += SPAN;
             let size = class_size(c);
             *s = Span {
                 kind: KIND_SMALL,
@@ -147,6 +199,7 @@ unsafe fn alloc_small(c: usize) -> *mut u8 {
         b
     };
     (*s).used += 1;
+    TOTALS.small_used += class_size(c);
     if (*s).used == (*s).capacity {
         unlink(&mut cl.partial, s);
     }
@@ -164,6 +217,7 @@ unsafe fn free_small(s: *mut Span, p: *mut u8) {
     (*f).next = (*s).free;
     (*s).free = f;
     (*s).used -= 1;
+    TOTALS.small_used -= size;
     if was_full {
         push(&mut cl.partial, s);
     }
@@ -177,6 +231,7 @@ unsafe fn free_small(s: *mut Span, p: *mut u8) {
             cl.spare = s;
         } else {
             sys::sc2(sys::MUNMAP, s as usize, SPAN);
+            TOTALS.small_pages -= SPAN;
         }
     }
 }
@@ -191,6 +246,13 @@ unsafe fn alloc_large(n: usize, align: usize) -> *mut u8 {
     let s = m as *mut Span;
     (*s).kind = KIND_LARGE;
     (*s).large_map = total;
+    {
+        let _g = LOCK.guard();
+        TOTALS.large += 1;
+        TOTALS.large_bytes += total;
+        TOTALS.most_large = TOTALS.most_large.max(TOTALS.large);
+        TOTALS.most_large_bytes = TOTALS.most_large_bytes.max(TOTALS.large_bytes);
+    }
     m.add(off)
 }
 
@@ -221,6 +283,8 @@ pub unsafe fn imalloc(n: usize) -> *mut u8 {
     };
     if p.is_null() {
         errno::set(errno::ENOMEM);
+    } else if PERTURB != 0 {
+        ptr::write_bytes(p, !PERTURB, n);
     }
     p
 }
@@ -249,13 +313,20 @@ pub unsafe fn ifree(p: *mut u8) {
         return;
     }
     let s = span_of(p);
+    if PERTURB != 0 && matches!((*s).kind, KIND_SMALL | KIND_LARGE) {
+        ptr::write_bytes(p, PERTURB, usable(p));
+    }
     match (*s).kind {
         KIND_SMALL => {
             let _g = LOCK.guard();
             free_small(s, p)
         }
         KIND_LARGE => {
-            sys::sc2(sys::MUNMAP, s as usize, (*s).large_map);
+            let bytes = (*s).large_map;
+            sys::sc2(sys::MUNMAP, s as usize, bytes);
+            let _g = LOCK.guard();
+            TOTALS.large -= 1;
+            TOTALS.large_bytes -= bytes;
         }
         _ => crate::imp::start::abort(), // not ours: heap corruption or a bad pointer
     }
@@ -272,7 +343,7 @@ pub unsafe fn icalloc(n: usize, size: usize) -> *mut u8 {
         return ptr::null_mut();
     };
     let p = imalloc(total);
-    if !p.is_null() && total <= MAX_SMALL {
+    if !p.is_null() && (total <= MAX_SMALL || PERTURB != 0) {
         // large blocks are fresh mappings, already zero
         ptr::write_bytes(p, 0, total);
     }

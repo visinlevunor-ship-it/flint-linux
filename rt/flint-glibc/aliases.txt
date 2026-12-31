@@ -672,3 +672,7 @@ ynf32 ynf
 ynf32x yn
 ynf64 yn
 ynf64x ynl
+__strfmon_l strfmon_l
+readdir64_r readdir_r
+mcount _mcount
+monstartup __monstartup

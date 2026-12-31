@@ -1,6 +1,6 @@
 //! Locales (Flint has two: "C" and UTF-8 ones, which behave the same apart from their
 //! names and CODESET), multibyte and wide characters (UTF-8 and UTF-32), wide strings,
-//! iconv between the common Unicode and Latin encodings, and gettext without catalogs.
+//! iconv between the common Unicode and Latin encodings.
 
 use super::string::{ctype_tables, umalloc};
 use crate::fl;
@@ -29,7 +29,6 @@ pub struct Locale {
     names: [*const c_char; 13],
     // flint
     utf8: bool,
-    name: [u8; 64],
 }
 
 static mut C_LOCALE: Locale = Locale {
@@ -39,21 +38,76 @@ static mut C_LOCALE: Locale = Locale {
     ctype_toupper: ptr::null(),
     names: [ptr::null(); 13],
     utf8: false,
-    name: [0; 64],
 };
 
-/// The global locale's name, per category (LC_CTYPE..LC_IDENTIFICATION, 13 of them; LC_ALL
-/// is 6 and has no slot of its own).
-static mut NAMES: [[u8; 64]; 13] = [[0; 64]; 13];
-static mut ALL_NAME: [u8; 64] = [0; 64];
+/// The global locale's names, one for each category (LC_ALL is 6 and has none), and all of them in
+/// one text for setlocale(LC_ALL, NULL).
+static mut NAMES: [&[u8]; 13] = [b"C"; 13];
+static mut ALL_NAME: *const c_char = b"C\0".as_ptr();
 static mut GLOBAL_UTF8: bool = false;
 
 const LC_ALL: c_int = 6;
 
-unsafe fn set_name(dst: &mut [u8; 64], s: &[u8]) {
-    let n = s.len().min(63);
-    dst[..n].copy_from_slice(&s[..n]);
-    dst[n] = 0;
+pub const CATEGORIES: [&[u8]; 13] = [
+    b"LC_CTYPE", b"LC_NUMERIC", b"LC_TIME", b"LC_COLLATE", b"LC_MONETARY", b"LC_MESSAGES", b"LC_ALL",
+    b"LC_PAPER", b"LC_NAME", b"LC_ADDRESS", b"LC_TELEPHONE", b"LC_MEASUREMENT", b"LC_IDENTIFICATION",
+];
+/// Names of locales are kept for ever, once each; a NUL follows.
+fn intern(n: &[u8]) -> &'static [u8] {
+    static LOCK: fl::lock::Lock = fl::lock::Lock::new();
+    static mut ALL: Vec<&'static [u8]> = Vec::new();
+    let n = if n == b"POSIX" { b"C" } else { n };
+    let _g = LOCK.guard();
+    // SAFETY: under the lock.
+    let all = unsafe { &mut *ptr::addr_of_mut!(ALL) };
+    if let Some(s) = all.iter().find(|s| **s == n) {
+        return s;
+    }
+    let mut v = n.to_vec();
+    v.push(0);
+    let v: &'static [u8] = v.leak();
+    all.push(&v[..n.len()]);
+    &v[..n.len()]
+}
+/// The name for LC_ALL: one, or "LC_CTYPE=...;LC_NUMERIC=...;..." if they differ.
+fn joined(names: &[&'static [u8]; 13]) -> &'static [u8] {
+    if names.iter().enumerate().all(|(i, n)| i == 6 || *n == names[0]) {
+        return names[0];
+    }
+    let v: Vec<Vec<u8>> = (0..13).filter(|i| *i != 6).map(|i| [CATEGORIES[i], b"=", names[i]].concat()).collect();
+    intern(&v.join(&b';'))
+}
+fn known(n: &[u8]) -> bool {
+    // anything other than C/POSIX must be a UTF-8 locale here
+    n == b"C" || n == b"POSIX" || is_utf8_name(n) && !n.contains(&b'/')
+}
+/// The names that a request means for the categories in `mask`, on top of `base`.
+unsafe fn requested(req: &[u8], mask: u32, base: [&'static [u8]; 13]) -> Option<[&'static [u8]; 13]> {
+    let mut names = base;
+    if req.contains(&b';') {
+        // As joined() writes it: every category has to be there.
+        let mut seen = 0u32;
+        for part in req.split(|c| *c == b';') {
+            let eq = part.iter().position(|c| *c == b'=')?;
+            let i = CATEGORIES.iter().position(|c| *c == &part[..eq]).filter(|i| *i != 6)?;
+            seen |= 1 << i;
+            if mask >> i & 1 == 1 {
+                names[i] = Some(&part[eq + 1..]).filter(|n| known(n)).map(intern)?;
+            }
+        }
+        return (seen & mask == mask).then_some(names);
+    }
+    for i in (0..13).filter(|i| *i != 6 && mask >> i & 1 == 1) {
+        let n = if req.is_empty() { env_locale(i as c_int) } else { req.to_vec() };
+        names[i] = Some(&n[..]).filter(|n| known(n)).map(intern)?;
+    }
+    Some(names)
+}
+const EVERY: u32 = 0x1fbf;
+/// The name of this thread's locale for a category.
+pub unsafe fn name_of(cat: c_int) -> &'static [u8] {
+    let l = uselocale(ptr::null_mut());
+    if l as isize == -1 { (*ptr::addr_of!(NAMES))[cat as usize] } else { fl::mem::cstr((*l).names[cat as usize]) }
 }
 
 pub unsafe fn locale_init() {
@@ -62,12 +116,7 @@ pub unsafe fn locale_init() {
     c.ctype_b = b;
     c.ctype_tolower = lo;
     c.ctype_toupper = up;
-    set_name(&mut c.name, b"C");
-    for i in 0..13 {
-        c.names[i] = c.name.as_ptr();
-        set_name(&mut (*ptr::addr_of_mut!(NAMES))[i], b"C");
-    }
-    set_name(&mut *ptr::addr_of_mut!(ALL_NAME), b"C");
+    c.names = [b"C\0".as_ptr(); 13];
 }
 
 fn is_utf8_name(n: &[u8]) -> bool {
@@ -77,10 +126,6 @@ fn is_utf8_name(n: &[u8]) -> bool {
 
 /// Which name a locale request "" means: LC_ALL, then LC_<category>, then LANG.
 unsafe fn env_locale(cat: c_int) -> Vec<u8> {
-    const CATS: [&[u8]; 13] = [
-        b"LC_CTYPE", b"LC_NUMERIC", b"LC_TIME", b"LC_COLLATE", b"LC_MONETARY", b"LC_MESSAGES", b"LC_ALL",
-        b"LC_PAPER", b"LC_NAME", b"LC_ADDRESS", b"LC_TELEPHONE", b"LC_MEASUREMENT", b"LC_IDENTIFICATION",
-    ];
     let get = |n: &[u8]| -> Option<Vec<u8>> {
         let mut k = n.to_vec();
         k.push(0);
@@ -95,7 +140,7 @@ unsafe fn env_locale(cat: c_int) -> Vec<u8> {
         return v;
     }
     if cat != LC_ALL && (0..13).contains(&cat) {
-        if let Some(v) = get(CATS[cat as usize]) {
+        if let Some(v) = get(CATEGORIES[cat as usize]) {
             return v;
         }
     }
@@ -109,51 +154,54 @@ pub unsafe extern "C" fn setlocale(cat: c_int, name: *const c_char) -> *mut c_ch
         return ptr::null_mut();
     }
     let names = &mut *ptr::addr_of_mut!(NAMES);
+    let shown = |names: &[&'static [u8]; 13]| if cat == LC_ALL { ALL_NAME } else { names[cat as usize].as_ptr() }.cast_mut();
     if name.is_null() {
-        return if cat == LC_ALL { ptr::addr_of_mut!(ALL_NAME) as *mut c_char } else { names[cat as usize].as_mut_ptr() };
+        return shown(names);
     }
-    let req = fl::mem::cstr(name);
-    let n = if req.is_empty() { env_locale(cat) } else { req.to_vec() };
-    // anything other than C/POSIX must be a UTF-8 locale here
-    let ok = n == b"C" || n == b"POSIX" || is_utf8_name(&n);
-    if !ok {
-        return ptr::null_mut();
+    let mask = if cat == LC_ALL { EVERY } else { 1 << cat };
+    let Some(new) = requested(fl::mem::cstr(name), mask, *names) else { return ptr::null_mut() };
+    *names = new;
+    let all = joined(names);
+    // Interned names end with a NUL; "C" is a constant until something else was set.
+    ALL_NAME = if all == b"C" { b"C\0".as_ptr() } else { all.as_ptr() };
+    for n in names.iter_mut().filter(|n| **n == b"C") {
+        *n = intern(b"C");
     }
-    if cat == LC_ALL {
-        for i in 0..13 {
-            set_name(&mut names[i], &n);
-        }
-        set_name(&mut *ptr::addr_of_mut!(ALL_NAME), &n);
-    } else {
-        set_name(&mut names[cat as usize], &n);
-    }
-    GLOBAL_UTF8 = is_utf8_name(fl::mem::cstr(names[0].as_ptr()));
-    if cat == LC_ALL { ptr::addr_of_mut!(ALL_NAME) as *mut c_char } else { names[cat as usize].as_mut_ptr() }
+    GLOBAL_UTF8 = is_utf8_name(names[0]);
+    super::gettext::_nl_msg_cat_cntr += 1;
+    shown(names)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn newlocale(_mask: c_int, name: *const c_char, base: *mut Locale) -> *mut Locale {
-    let n = if name.is_null() { b"C".to_vec() } else { fl::mem::cstr(name).to_vec() };
-    let n = if n.is_empty() { env_locale(LC_ALL) } else { n };
-    if !(n == b"C" || n == b"POSIX" || is_utf8_name(&n)) {
-        fl::errno::set(2 /* ENOENT */);
+pub unsafe extern "C" fn newlocale(mask: c_int, name: *const c_char, base: *mut Locale) -> *mut Locale {
+    // LC_ALL_MASK, or every category by itself
+    let mask = if mask == 1 << LC_ALL { EVERY } else { mask as u32 };
+    if mask & !EVERY != 0 || name.is_null() {
+        fl::errno::set(fl::errno::EINVAL);
         return ptr::null_mut();
     }
-    let l = if base.is_null() || base == ptr::addr_of_mut!(C_LOCALE) {
+    let none = base.is_null();
+    let from = if none { [&b"C"[..]; 13] } else { (*base).names.map(|n| fl::mem::cstr(n)) };
+    let Some(new) = requested(fl::mem::cstr(name), mask, from) else {
+        fl::errno::set(2 /* ENOENT */);
+        return ptr::null_mut();
+    };
+    let own = ptr::addr_of_mut!(C_LOCALE);
+    if new.iter().all(|n| *n == b"C") && (none || base == own) {
+        return own;
+    }
+    let l = if none || base == own {
         let p = fl::malloc::imalloc(core::mem::size_of::<Locale>()) as *mut Locale;
         if p.is_null() {
             return p;
         }
-        ptr::copy_nonoverlapping(ptr::addr_of!(C_LOCALE), p, 1);
+        ptr::copy_nonoverlapping(own, p, 1);
         p
     } else {
         base
     };
-    set_name(&mut (*l).name, &n);
-    (*l).utf8 = is_utf8_name(&n);
-    for i in 0..13 {
-        (*l).names[i] = (*l).name.as_ptr();
-    }
+    (*l).names = new.map(|n| intern(n).as_ptr());
+    (*l).utf8 = is_utf8_name(new[0]);
     l
 }
 
@@ -168,9 +216,6 @@ pub unsafe extern "C" fn duplocale(l: *mut Locale) -> *mut Locale {
     let p = fl::malloc::imalloc(core::mem::size_of::<Locale>()) as *mut Locale;
     if !p.is_null() {
         ptr::copy_nonoverlapping(src, p, 1);
-        for i in 0..13 {
-            (*p).names[i] = (*p).name.as_ptr();
-        }
     }
     p
 }
@@ -1468,55 +1513,3 @@ pub unsafe extern "C" fn iconv(
     irreversible
 }
 
-// --- gettext (no message catalogs: messages come out as written) ------------------------------
-
-#[no_mangle]
-pub unsafe extern "C" fn gettext(msg: *const c_char) -> *mut c_char {
-    msg as *mut c_char
-}
-#[no_mangle]
-pub unsafe extern "C" fn dgettext(_d: *const c_char, msg: *const c_char) -> *mut c_char {
-    msg as *mut c_char
-}
-#[no_mangle]
-pub unsafe extern "C" fn dcgettext(_d: *const c_char, msg: *const c_char, _c: c_int) -> *mut c_char {
-    msg as *mut c_char
-}
-#[no_mangle]
-pub unsafe extern "C" fn ngettext(a: *const c_char, b: *const c_char, n: u64) -> *mut c_char {
-    (if n == 1 { a } else { b }) as *mut c_char
-}
-#[no_mangle]
-pub unsafe extern "C" fn dngettext(_d: *const c_char, a: *const c_char, b: *const c_char, n: u64) -> *mut c_char {
-    ngettext(a, b, n)
-}
-#[no_mangle]
-pub unsafe extern "C" fn dcngettext(_d: *const c_char, a: *const c_char, b: *const c_char, n: u64, _c: c_int) -> *mut c_char {
-    ngettext(a, b, n)
-}
-#[no_mangle]
-pub unsafe extern "C" fn __dcgettext(d: *const c_char, msg: *const c_char, c: c_int) -> *mut c_char {
-    dcgettext(d, msg, c)
-}
-
-static mut DOMAIN: [u8; 128] = *b"messages\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
-
-#[no_mangle]
-pub unsafe extern "C" fn textdomain(d: *const c_char) -> *mut c_char {
-    let dom = &mut *ptr::addr_of_mut!(DOMAIN);
-    if !d.is_null() {
-        let s = fl::mem::cstr(d);
-        let n = s.len().min(127);
-        dom[..n].copy_from_slice(&s[..n]);
-        dom[n] = 0;
-    }
-    dom.as_mut_ptr()
-}
-#[no_mangle]
-pub unsafe extern "C" fn bindtextdomain(_d: *const c_char, dir: *const c_char) -> *mut c_char {
-    if dir.is_null() { b"/usr/share/locale\0".as_ptr() as *mut c_char } else { dir as *mut c_char }
-}
-#[no_mangle]
-pub unsafe extern "C" fn bind_textdomain_codeset(_d: *const c_char, cs: *const c_char) -> *mut c_char {
-    if cs.is_null() { b"UTF-8\0".as_ptr() as *mut c_char } else { cs as *mut c_char }
-}

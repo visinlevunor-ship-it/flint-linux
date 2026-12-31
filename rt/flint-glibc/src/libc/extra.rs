@@ -356,17 +356,102 @@ pub unsafe extern "C" fn futimesat(dirfd: c_int, path: *const c_char, times: *co
     fl::sys::ret_i(fl::sys::sc4(280 /* utimensat */, dirfd as usize, path as usize, tsp as usize, 0))
 }
 
-/// Qt calls backtrace for its debug output; an empty trace is a valid answer.
+type Step = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
+extern "C" {
+    fn dlopen(f: *const c_char, mode: c_int) -> *mut c_void;
+    fn dlsym(h: *mut c_void, n: *const c_char) -> *mut c_void;
+}
+/// Who called whom, up to here. As in glibc the walking is done by the compiler's library, which every
+/// program with C++ has loaded already.
 #[no_mangle]
-pub extern "C" fn backtrace(_buf: *mut *mut c_void, _n: c_int) -> c_int {
-    0
+pub unsafe extern "C" fn backtrace(buf: *mut *mut c_void, n: c_int) -> c_int {
+    struct Walk {
+        ip: unsafe extern "C" fn(*mut c_void) -> usize,
+        cfa: unsafe extern "C" fn(*mut c_void) -> usize,
+        buf: *mut *mut c_void,
+        at: c_int,
+        most: c_int,
+        last: usize,
+    }
+    unsafe extern "C" fn step(c: *mut c_void, w: *mut c_void) -> c_int {
+        let w = &mut *w.cast::<Walk>();
+        // The first one is backtrace itself.
+        if w.at != -1 {
+            let (ip, cfa) = ((w.ip)(c), (w.cfa)(c));
+            // The end of the stack: the same frame again, or none
+            if w.at > 0 && (*w.buf.add(w.at as usize - 1)) as usize == ip && cfa == w.last {
+                return 5;
+            }
+            *w.buf.add(w.at as usize) = ip as *mut c_void;
+            w.last = cfa;
+        }
+        w.at += 1;
+        if w.at == w.most { 5 } else { 0 }
+    }
+    if n <= 0 {
+        return 0;
+    }
+    let lib = dlopen(b"libgcc_s.so.1\0".as_ptr(), 2);
+    if lib.is_null() {
+        return 0;
+    }
+    let f = [&b"_Unwind_Backtrace\0"[..], b"_Unwind_GetIP\0", b"_Unwind_GetCFA\0"].map(|n| dlsym(lib, n.as_ptr()));
+    if f.iter().any(|p| p.is_null()) {
+        return 0;
+    }
+    let walk: unsafe extern "C" fn(Step, *mut c_void) -> c_int = core::mem::transmute(f[0]);
+    let mut w = Walk { ip: core::mem::transmute(f[1]), cfa: core::mem::transmute(f[2]), buf, at: -1, most: n, last: 0 };
+    walk(step, ptr::addr_of_mut!(w).cast());
+    // A frame without an address marks the end.
+    if w.at > 1 && (*buf.add(w.at as usize - 1)).is_null() {
+        w.at -= 1;
+    }
+    w.at.max(0)
+}
+/// "file(function+0x12) [0x1234]"
+unsafe fn frame(a: *mut c_void) -> Vec<u8> {
+    let mut i: crate::dl::DlInfo = core::mem::zeroed();
+    let mut map: *mut c_void = ptr::null_mut();
+    let known = crate::dl::dladdr1(a, &mut i, &mut map, 2) != 0 && !i.dli_fname.is_null() && *i.dli_fname != 0;
+    if !known {
+        return alloc::format!("[{a:p}]").into_bytes();
+    }
+    let mut v = fl::mem::cstr(i.dli_fname).to_vec();
+    let (name, from) = if i.dli_sname.is_null() { (&b""[..], (*map.cast::<crate::loader::Dso>()).base) } else { (fl::mem::cstr(i.dli_sname), i.dli_saddr as usize) };
+    if name.is_empty() && from == 0 {
+        v.extend(alloc::format!("() [{a:p}]").bytes());
+    } else {
+        v.push(b'(');
+        v.extend_from_slice(name);
+        let (sign, off) = if a as usize >= from { ('+', a as usize - from) } else { ('-', from - a as usize) };
+        v.extend(alloc::format!("{sign}{off:#x}) [{a:p}]").bytes());
+    }
+    v
 }
 #[no_mangle]
-pub unsafe extern "C" fn backtrace_symbols(_buf: *const *mut c_void, _n: c_int) -> *mut *mut c_char {
-    umem::calloc(1, 8) as *mut *mut c_char
+pub unsafe extern "C" fn backtrace_symbols(buf: *const *mut c_void, n: c_int) -> *mut *mut c_char {
+    let all: Vec<Vec<u8>> = (0..n.max(0) as usize).map(|i| frame(*buf.add(i))).collect();
+    // One block, so that the caller can free it at once
+    let r = umem::malloc((8 * all.len() + all.iter().map(|s| s.len() + 1).sum::<usize>()).max(1)).cast::<*mut c_char>();
+    if !r.is_null() {
+        let mut at = r.add(all.len()).cast::<u8>();
+        for (i, s) in all.iter().enumerate() {
+            ptr::copy_nonoverlapping(s.as_ptr(), at, s.len());
+            *at.add(s.len()) = 0;
+            *r.add(i) = at;
+            at = at.add(s.len() + 1);
+        }
+    }
+    r
 }
 #[no_mangle]
-pub extern "C" fn backtrace_symbols_fd(_buf: *const *mut c_void, _n: c_int, _fd: c_int) {}
+pub unsafe extern "C" fn backtrace_symbols_fd(buf: *const *mut c_void, n: c_int, fd: c_int) {
+    for i in 0..n.max(0) as usize {
+        let mut s = frame(*buf.add(i));
+        s.push(b'\n');
+        fl::sys::sc3(1, fd as usize, s.as_ptr() as usize, s.len());
+    }
+}
 
 // --- named semaphores (sem_open): a 32-byte semaphore in a file under /dev/shm ------------------
 

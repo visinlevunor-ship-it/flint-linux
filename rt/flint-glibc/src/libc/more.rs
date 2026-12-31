@@ -1532,14 +1532,21 @@ pub unsafe extern "C" fn getdomainname(b: *mut c_char, n: size_t) -> c_int {
 pub unsafe extern "C" fn setdomainname(b: *const c_char, n: size_t) -> c_int {
     ret_i(sc2(171, b as usize, n))
 }
+/// Where the data segment ends, once brk or sbrk was called
+#[no_mangle]
+pub static mut __curbrk: P = ptr::null_mut();
 #[no_mangle]
 pub unsafe extern "C" fn brk(a: P) -> c_int {
-    if sc1(12, a as usize) as usize >= a as usize { 0 } else { fail(ENOMEM) }
+    let now = sc1(12, a as usize) as usize;
+    __curbrk = now as P;
+    if now >= a as usize { 0 } else { fail(ENOMEM) }
 }
 #[no_mangle]
 pub unsafe extern "C" fn sbrk(n: isize) -> P {
     let now = sc1(12, 0) as usize;
+    __curbrk = now.wrapping_add_signed(n) as P;
     if n != 0 && sc1(12, now.wrapping_add_signed(n)) as usize != now.wrapping_add_signed(n) {
+        __curbrk = now as P;
         fl::errno::set(ENOMEM);
         return usize::MAX as P;
     }

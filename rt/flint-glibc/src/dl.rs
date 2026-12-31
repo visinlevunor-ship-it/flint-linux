@@ -303,10 +303,10 @@ unsafe extern "C" fn dlvsym_caller(handle: *mut c_void, name: *const c_char, ver
 
 #[repr(C)]
 pub struct DlInfo {
-    dli_fname: *const c_char,
-    dli_fbase: *mut c_void,
-    dli_sname: *const c_char,
-    dli_saddr: *mut c_void,
+    pub dli_fname: *const c_char,
+    pub dli_fbase: *mut c_void,
+    pub dli_sname: *const c_char,
+    pub dli_saddr: *mut c_void,
 }
 
 #[no_mangle]
@@ -338,7 +338,7 @@ pub unsafe extern "C" fn dladdr1(addr: *const c_void, info: *mut DlInfo, extra: 
             continue;
         }
         let v = dd.base + s.st_value as usize;
-        if v <= a && v > best && (a < v + (s.st_size as usize).max(1) || s.st_size == 0 || true) {
+        if v <= a && v > best && a < v + (s.st_size as usize).max(1) {
             best = v;
             best_i = i;
         }

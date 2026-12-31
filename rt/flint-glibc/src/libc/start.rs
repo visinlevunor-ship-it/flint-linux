@@ -66,6 +66,10 @@ pub unsafe fn init(argc: c_int, argv: *mut *mut c_char, _envp: *mut *mut c_char)
     *SINGLE_THREADED = 1;
 }
 
+pub unsafe fn set_args(argc: c_int, argv: *mut *mut c_char) {
+    (ARGC, ARGV) = (argc, argv);
+}
+
 pub fn args() -> (c_int, *mut *mut c_char) {
     // SAFETY: written once by init, before the program runs.
     unsafe { (ARGC, ARGV) }
@@ -150,7 +154,7 @@ enum Handler {
 
 static LOCK: fl::lock::Lock = fl::lock::Lock::new();
 static mut HANDLERS: Vec<Option<Handler>> = Vec::new();
-static mut QUICK: Vec<unsafe extern "C" fn()> = Vec::new();
+static mut QUICK: Vec<(unsafe extern "C" fn(*mut c_void), *mut c_void)> = Vec::new();
 static mut EXITING: bool = false;
 
 #[no_mangle]
@@ -224,16 +228,30 @@ pub unsafe extern "C" fn exit(code: c_int) -> ! {
 
 #[no_mangle]
 pub unsafe extern "C" fn at_quick_exit(f: unsafe extern "C" fn()) -> c_int {
+    __cxa_at_quick_exit(call_plain_as(f), ptr::null_mut())
+}
+/// The handler takes an argument, which nobody gives: a function without one fits as well.
+fn call_plain_as(f: unsafe extern "C" fn()) -> unsafe extern "C" fn(*mut c_void) {
+    // SAFETY: on x86-64 an argument too many does no harm.
+    unsafe { core::mem::transmute(f) }
+}
+#[no_mangle]
+pub unsafe extern "C" fn __cxa_at_quick_exit(f: unsafe extern "C" fn(*mut c_void), _dso: *mut c_void) -> c_int {
     let _g = LOCK.guard();
-    (*ptr::addr_of_mut!(QUICK)).push(f);
+    (*ptr::addr_of_mut!(QUICK)).push((f, ptr::null_mut()));
     0
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn quick_exit(code: c_int) -> ! {
-    let q = core::mem::take(&mut *ptr::addr_of_mut!(QUICK));
-    for f in q.iter().rev() {
-        f();
+    // One by one: a handler may add another.
+    loop {
+        let f = {
+            let _g = LOCK.guard();
+            (*ptr::addr_of_mut!(QUICK)).pop()
+        };
+        let Some((f, arg)) = f else { break };
+        f(arg);
     }
     fl::start::_exit(code)
 }

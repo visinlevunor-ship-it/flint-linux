@@ -856,6 +856,14 @@ pub unsafe fn vfprintf_va(f: *mut FILE, fmt: *const c_char, va: &mut Va) -> c_in
     ret(n)
 }
 
+/// Print one long double, which cannot be handed to a C function from here.
+pub unsafe fn long_double(f: *mut FILE, fmt: &[u8], v: [u64; 2]) -> c_int {
+    let mut on_stack = Stack([v; 2]);
+    let mut raw = RawVa { gp_offset: 48, fp_offset: 176, overflow: on_stack.0.as_mut_ptr().cast(), reg_save: ptr::null_mut() };
+    vfprintf_va(f, fmt.as_ptr(), &mut Va(&mut raw))
+}
+#[repr(align(16))]
+struct Stack([[u64; 2]; 2]);
 pub unsafe fn vsnprintf_va(buf: *mut c_char, cap: size_t, fmt: *const c_char, va: &mut Va) -> c_int {
     let mut s = BufSink { buf, cap, len: 0 };
     let n = format(&mut s, fmt, va);

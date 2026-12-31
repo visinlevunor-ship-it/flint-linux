@@ -6,4 +6,5 @@ use crate::loader::Dso;
 pub unsafe fn bind(scope: &[*mut Dso]) {
     super::time::bind(scope);
     super::util::bind(scope);
+    super::olden::bind(scope);
 }

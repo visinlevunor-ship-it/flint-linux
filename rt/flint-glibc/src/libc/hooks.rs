@@ -38,6 +38,27 @@ static mut TYPES: Vec<ReadArg> = Vec::new();
 const PA_LAST: usize = 8;
 
 impl Info {
+    /// The same as a format for printf, NUL at the end, and whether it is for a long double
+    pub fn format(&self) -> (Vec<u8>, bool) {
+        let bit = |i: u16| self.bits >> i & 1 == 1;
+        let mut v = b"%".to_vec();
+        for (on, c) in [(bit(3), b'#'), (bit(4), b' '), (bit(5), b'-'), (bit(6), b'+'), (self.pad == 48, b'0')] {
+            if on {
+                v.push(c);
+            }
+        }
+        if self.width > 0 {
+            v.extend(alloc::format!("{}", self.width).bytes());
+        }
+        if self.prec >= 0 {
+            v.extend(alloc::format!(".{}", self.prec).bytes());
+        }
+        if bit(0) {
+            v.push(b'L');
+        }
+        v.extend([if (0..128).contains(&self.spec) { self.spec as u8 } else { b'g' }, 0]);
+        (v, bit(0))
+    }
     pub fn new(s: &Spec, wide: bool) -> Info {
         let flags = [s.len == Len::LD || s.len == Len::LL, s.len == Len::H, matches!(s.len, Len::L | Len::J | Len::Z | Len::T | Len::LL), s.alt, s.space, s.minus, s.plus, false, false, s.len == Len::HH, wide, false, false];
         let bits = flags.iter().enumerate().fold(0, |b, (i, f)| b | u16::from(*f) << i);

@@ -36,6 +36,7 @@ const F_IN_BACKUP: i32 = 0x0100;
 const F_LINE_BUF: i32 = 0x0200;
 const F_CURRENTLY_PUTTING: i32 = 0x0800;
 const F_APPENDING: i32 = 0x1000;
+const F_USER_LOCK: i32 = 0x8000;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -260,10 +261,17 @@ pub struct Locked(*mut FILE);
 impl Drop for Locked {
     fn drop(&mut self) {
         // SAFETY: locked by `locked`.
-        unsafe { funlockfile(self.0) }
+        unsafe {
+            if !self.0.is_null() {
+                funlockfile(self.0)
+            }
+        }
     }
 }
 pub unsafe fn locked(f: *mut FILE) -> Locked {
+    if (*f).flags & F_USER_LOCK != 0 {
+        return Locked(ptr::null_mut());
+    }
     flockfile(f);
     Locked(f)
 }
@@ -1243,8 +1251,15 @@ pub unsafe extern "C" fn fpurge(f: *mut FILE) -> c_int {
     0
 }
 #[no_mangle]
-pub unsafe extern "C" fn __fsetlocking(_f: *mut FILE, _t: c_int) -> c_int {
-    1 // FSETLOCKING_INTERNAL
+pub unsafe extern "C" fn __fsetlocking(f: *mut FILE, t: c_int) -> c_int {
+    // 0 only asks, 1: the functions lock by themselves, 2: the caller does it
+    let old = if (*f).flags & F_USER_LOCK != 0 { 2 } else { 1 };
+    match t {
+        1 => (*f).flags &= !F_USER_LOCK,
+        2 => (*f).flags |= F_USER_LOCK,
+        _ => {}
+    }
+    old
 }
 #[no_mangle]
 pub unsafe extern "C" fn __freading(f: *mut FILE) -> c_int {

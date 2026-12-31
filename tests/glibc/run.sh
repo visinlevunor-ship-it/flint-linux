@@ -37,11 +37,12 @@ for name in "$@"; do
     # shellcheck disable=SC2086
     cc $flags -o "$WORK/flint" "$src" -lm -lmvec -lresolv -Wl,--dynamic-linker="$LD" 2>/dev/null
     code=0
-    (cd "$WORK" && timeout 60 ./real > real.out 2>&1) || code=$?
+    (cd "$WORK" && ulimit -v 12000000 -f 200000 && timeout -k 5 60 ./real > real.out 2>&1) || code=$?
     echo "exit $code" >> "$WORK/real.out"
     code=0
-    (cd "$WORK" && timeout 60 ./flint > flint.out 2>&1) || code=$?
+    (cd "$WORK" && ulimit -v 12000000 -f 200000 && timeout -k 5 60 ./flint > flint.out 2>&1) || code=$?
     echo "exit $code" >> "$WORK/flint.out"
+    # Neither endless output nor endless memory may take the machine down: hence the limits.
     # A test that crashes on glibc itself shows nothing.
     case $(tail -n 1 "$WORK/real.out") in
         "exit 1"[23]*)
@@ -55,8 +56,8 @@ for name in "$@"; do
         bad=1
         echo "FAIL $name (- glibc, + Flint)"
         head -60 "$WORK/diff"
-# Shown on the run's page, in pieces: one message holds 4 KB.
-        [ -z "${GITHUB_ACTIONS:-}" ] || grep -v '^ ' "$WORK/diff" | cut -c1-250 | split -C 3800 - "$WORK/part."
+        # Shown on the run's page, in pieces: one message holds 4 KB.
+        [ -z "${GITHUB_ACTIONS:-}" ] || grep -v '^ ' "$WORK/diff" | head -400 | cut -c1-250 | split -C 3800 - "$WORK/part."
         for part in "$WORK"/part.*; do
             [ -f "$part" ] || continue
             printf '%s\n' "::error title=glibc $name::$(sed 's/%/%25/g' "$part" | tr '\n' '~' | sed 's/~/%0A/g')"
