@@ -1,0 +1,110 @@
+# Builds linux-gravel, Flint's own kernel, and boots Flint with it in QEMU.
+name: linux-gravel
+
+on:
+  push:
+    branches: [main, "ci/**"]
+    paths: ["kernels/**", ".github/workflows/kernel.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LLVM: "-18"
+
+jobs:
+  # The settings alone take a minute, the kernel an hour: mistakes in them show at once.
+  config:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bc bison clang-18 cpio flex libelf-dev libssl-dev lld-18 llvm-18 zstd
+      - name: Settings
+        run: |
+          kernels/gravel/build.sh /tmp/k /tmp/gravel config > /tmp/config.log 2>&1 && ok=1 || ok=0
+          tail -60 /tmp/config.log
+          echo "::notice title=settings::$(grep 'built in' /tmp/config.log)"
+          [ $ok = 1 ] && exit 0
+          echo "::error title=settings::$(grep -vE '^ +(HOST|GEN|LEX|YACC|UPD)' /tmp/config.log | tail -45 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')"
+          exit 1
+
+  build:
+    needs: config
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bc bison clang-18 cpio flex libelf-dev libssl-dev lld-18 llvm-18 zstd
+      - name: Build
+        run: |
+          kernels/gravel/build.sh /tmp/k /tmp/gravel > /tmp/build.log 2>&1 && ok=1 || ok=0
+          tail -30 /tmp/build.log
+          [ $ok = 1 ] && exit 0
+          echo "::error title=build::$(grep -E 'error:|Error [0-9]|undefined|warning: .*override' /tmp/build.log | head -20 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')"
+          exit 1
+      - name: Sizes
+        run: |
+          echo "::notice title=linux-gravel::$(ls /tmp/gravel/lib/modules), image $(du -m /tmp/gravel/boot/vmlinuz-* | cut -f1) MB, modules $(du -sm /tmp/gravel/lib/modules | cut -f1) MB"
+      - name: Drivers Ubuntu's kernel has and this one does not
+        run: |
+          image/fetch-kernel.sh > /dev/null
+          kernels/gravel/compare.py build/linux/kernel /tmp/gravel image/drivers.conf | tee /tmp/missing
+          head -n 1 /tmp/missing > /tmp/short
+          # NAME of the folder, then its files: short enough for the run's page
+          sed 1d /tmp/missing | awk -F/ '{f=$NF; d=$0; sub("/" f "$", "", d); a[d]=a[d] " " f} END {for (d in a) print d ":" a[d]}' | sort >> /tmp/short
+          split -l 25 /tmp/short /tmp/part.
+          for p in /tmp/part.*; do echo "::notice title=drivers::$(sed ':a;N;$!ba;s/\n/%0A/g' "$p" | cut -c1-3900)"; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-gravel
+          path: /tmp/gravel/
+          retention-days: 14
+
+  boot:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-gravel
+          path: gravel
+      - name: Build Flint
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dosfstools hostapd llvm ovmf parted qemu-system-x86 xorriso zstd
+          rustup toolchain install 1.100.1 --profile minimal --component rust-src --target x86_64-unknown-linux-musl,x86_64-unknown-uefi
+          rustup default 1.100.1
+          image/fetch-kernel.sh & fetch=$!
+          cargo build --release --workspace --target x86_64-unknown-linux-musl
+          (cd rt && cargo build --release --target x86_64-unknown-linux-musl)
+          rt/flint-glibc/build.sh rt/target/glibc
+          (cd boot && cargo build --release --target x86_64-unknown-uefi)
+          cargo build --release -p flint-mkimage -p flint-pkg
+          wait $fetch
+          rm -rf build/linux/kernel && mv gravel build/linux/kernel
+          image/build-initramfs.sh
+          image/build-disk.sh --live
+          sudo chmod 666 /dev/kvm
+          echo "nameserver ::1" | sudo tee -a /etc/resolv.conf
+      - name: Test a session
+        run: KERNEL=$(ls build/linux/kernel/boot/vmlinuz-*) ACCEL=-enable-kvm tests/qemu/session.py
+      - name: Boot the live image
+        if: ${{ !cancelled() }}
+        run: ACCEL=-enable-kvm tests/qemu/liveboot.py target/flint-live.img target/img.ppm
+      - name: Join Wi-Fi networks
+        if: ${{ !cancelled() }}
+        run: ACCEL=-enable-kvm tests/qemu/wifi.py

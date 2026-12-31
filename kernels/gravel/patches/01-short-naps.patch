@@ -1,0 +1,17 @@
+Wake sleeping programs on time.
+
+Linux may wake a sleeping program up to 50 microseconds later than it asked, so that several can share one
+interrupt. That saves a little power and makes every short sleep late. One microsecond instead. Programs can
+still ask for more (PR_SET_TIMERSLACK).
+
+--- a/init/init_task.c
++++ b/init/init_task.c
+@@ -182,7 +182,7 @@
+ 	INIT_CPU_TIMERS(init_task)
+ 	.pi_lock	= __RAW_SPIN_LOCK_UNLOCKED(init_task.pi_lock),
+ 	.blocked_lock	= __RAW_SPIN_LOCK_UNLOCKED(init_task.blocked_lock),
+-	.timer_slack_ns = 50000, /* 50 usec default slack */
++	.timer_slack_ns = 1000, /* 1 usec default slack */
+ 	.thread_pid	= &init_struct_pid,
+ 	.thread_node	= LIST_HEAD_INIT(init_signals.thread_head),
+ #ifdef CONFIG_AUDIT

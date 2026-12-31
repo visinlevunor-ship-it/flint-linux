@@ -1,0 +1,34 @@
+Shorter turns on a busy processor.
+
+A program's turn is 0.7 ms times 1 to 4, more with more processors, so on a usual PC somebody who has to wait
+waits up to 2.8 ms for each program ahead. 0.3 ms on every PC instead: the picture and the sound get their turn
+sooner. It costs some throughput, because the processor switches more often.
+
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -70,9 +70,9 @@
+  *   SCHED_TUNABLESCALING_LOG - scaled logarithmically, *1+ilog(ncpus)
+  *   SCHED_TUNABLESCALING_LINEAR - scaled linear, *ncpus
+  *
+- * (default SCHED_TUNABLESCALING_LOG = *(1+ilog(ncpus))
++ * (default SCHED_TUNABLESCALING_NONE)
+  */
+-unsigned int sysctl_sched_tunable_scaling = SCHED_TUNABLESCALING_LOG;
++unsigned int sysctl_sched_tunable_scaling = SCHED_TUNABLESCALING_NONE;
+ 
+ /*
+  * Default base time slice (request size r_i) for SCHED_NORMAL/SCHED_BATCH:
+@@ -80,10 +80,10 @@
+  * Under EEVDF this is the request size used to compute the virtual
+  * deadline; see update_deadline().
+  *
+- * (default: 0.70 msec * (1 + ilog(ncpus)), units: nanoseconds)
++ * (default: 0.30 msec, units: nanoseconds)
+  */
+-unsigned int sysctl_sched_base_slice			= 700000ULL;
+-static unsigned int normalized_sysctl_sched_base_slice	= 700000ULL;
++unsigned int sysctl_sched_base_slice			= 300000ULL;
++static unsigned int normalized_sysctl_sched_base_slice	= 300000ULL;
+ 
+ __read_mostly unsigned int sysctl_sched_migration_cost	= 500000UL;
+ 
