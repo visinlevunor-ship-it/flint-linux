@@ -4,7 +4,7 @@ name: Build and boot
 
 on:
   push:
-    branches: [main, "ci/**", "!ci/record", "!ci/publish-kernel"]
+    branches: [main]
     tags: ["v*"]
   pull_request:
 
