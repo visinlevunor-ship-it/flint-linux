@@ -105,7 +105,9 @@ fn run() -> ! {
         }
     };
 
+    boot::stage("init starts");
     boot::early();
+    boot::stage("filesystems mounted");
 
     let dir = Path::new(CONFIG_DIR);
     match config::load_tasks(dir) {

@@ -100,24 +100,5 @@ pub unsafe extern "C" fn mktemp(t: *mut c_char) -> *mut c_char {
     t
 }
 
-/// strfromd and friends: a printf conversion of one double.
-pub unsafe fn strfrom_f64(buf: *mut c_char, n: size_t, fmt: *const c_char, v: f64) -> c_int {
-    // build a va_list holding the double in its register save area
-    let mut save = [0u8; 176 + 16];
-    ptr::write_unaligned(save.as_mut_ptr().add(48) as *mut f64, v);
-    let mut raw = [0u8; 24];
-    ptr::write_unaligned(raw.as_mut_ptr() as *mut u32, 48); // gp_offset: no integer args
-    ptr::write_unaligned(raw.as_mut_ptr().add(4) as *mut u32, 48); // fp_offset: first xmm slot
-    ptr::write_unaligned(raw.as_mut_ptr().add(8) as *mut usize, save.as_mut_ptr().add(176) as usize);
-    ptr::write_unaligned(raw.as_mut_ptr().add(16) as *mut usize, save.as_mut_ptr() as usize);
-    let mut va = Va(raw.as_mut_ptr() as *mut printf::RawVa);
-    let mut s = BufSink { buf, cap: n, len: 0 };
-    let r = printf::format(&mut s, fmt, &mut va);
-    if n > 0 {
-        *buf.add(r.min(n - 1)) = 0;
-    }
-    r as c_int
-}
-
 #[allow(dead_code)]
 fn _u(_: *mut c_void) {}

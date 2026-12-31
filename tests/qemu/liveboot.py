@@ -104,7 +104,9 @@ try:
     print("ok   root logs in on the console", flush=True)
     report("cat /run/flint/boot-time", r"\n\d+\.\d\d\n", 24)
     seconds = float(re.findall(r"\n(\d+\.\d\d)\n", serial())[-1])
-    note = f"ready for login {seconds} s after the kernel started"
+    report("cat /run/flint/boot-stages", r"services start", 24)
+    stages = list(dict.fromkeys(re.findall(r"\n(\d+\.\d\d [^\n]+)", serial())))
+    note = f"ready for login {seconds} s after the kernel started; " + ", ".join(stages)
     if seconds >= 2 * SLOW:
         raise AssertionError(note)
     print(f"ok   {note}", flush=True)

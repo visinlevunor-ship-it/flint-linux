@@ -24,7 +24,11 @@ pub mod util;
 pub mod jmp;
 pub mod pattern;
 pub mod regex;
+pub mod flt;
 pub mod fts;
+pub mod hooks;
+pub mod scan;
+pub mod wide;
 pub mod extra;
 pub mod more;
 

@@ -47,10 +47,10 @@ enum Kind {
 
 #[repr(C)]
 pub struct CookieFns {
-    read: Option<unsafe extern "C" fn(*mut c_void, *mut c_char, size_t) -> isize>,
-    write: Option<unsafe extern "C" fn(*mut c_void, *const c_char, size_t) -> isize>,
-    seek: Option<unsafe extern "C" fn(*mut c_void, *mut off_t, c_int) -> c_int>,
-    close: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+    pub read: Option<unsafe extern "C" fn(*mut c_void, *mut c_char, size_t) -> isize>,
+    pub write: Option<unsafe extern "C" fn(*mut c_void, *const c_char, size_t) -> isize>,
+    pub seek: Option<unsafe extern "C" fn(*mut c_void, *mut off_t, c_int) -> c_int>,
+    pub close: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
 }
 
 #[repr(C)]

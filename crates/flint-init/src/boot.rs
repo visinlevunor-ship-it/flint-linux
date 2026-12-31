@@ -3,6 +3,7 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -133,59 +134,76 @@ fn set_hostname() {
     }
 }
 
-/// Note how long booting took, counted from the kernel's start: /run/flint/boot-time.
-pub fn record_time() {
+/// When each part of booting was done, counted from the kernel's start.
+static STAGES: Mutex<Vec<(String, f64)>> = Mutex::new(Vec::new());
+
+pub fn stage(name: &str) {
     // SAFETY: clock_gettime fills a zeroed timespec.
     let t = unsafe {
         let mut t: libc::timespec = std::mem::zeroed();
         libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut t);
         t
     };
-    let text = format!("{}.{:02}", t.tv_sec, t.tv_nsec / 10_000_000);
-    flint_info!("ready in {text} s");
-    let _ = fs::create_dir_all("/run/flint").and_then(|()| fs::write("/run/flint/boot-time", text + "\n"));
+    if let Ok(mut s) = STAGES.lock() {
+        s.push((name.to_string(), t.tv_sec as f64 + t.tv_nsec as f64 / 1e9));
+    }
+}
+/// Note how long booting took: /run/flint/boot-time has the total, boot-stages every part.
+pub fn record_time() {
+    stage("services start");
+    let Ok(s) = STAGES.lock() else { return };
+    let total = s.last().map_or(0.0, |x| x.1);
+    flint_info!("ready in {total:.2} s");
+    let stages: String = s.iter().map(|(n, t)| format!("{t:.2} {n}\n")).collect();
+    let _ = fs::create_dir_all("/run/flint");
+    let _ = fs::write("/run/flint/boot-time", format!("{total:.2}\n"));
+    let _ = fs::write("/run/flint/boot-stages", stages);
 }
 
 /// Run boot tasks in order, waiting for each (killed after `TASK_TIMEOUT`).
 pub fn run_tasks(tasks: &[Vec<String>]) {
     for argv in tasks {
-        let name = argv.join(" ");
-        if name == "@persist" {
-            // Built in: only PID 1 can change its own root.
-            match flint_dev::persist::setup() {
-                Ok(Some(dev)) => flint_info!("files and settings are kept on {dev}"),
-                Ok(None) => flint_info!("live session: changes are not kept after a reboot"),
-                Err(e) => flint_warn!("{e}; changes are not kept after a reboot"),
-            }
-            continue;
+        run_task(argv);
+        stage(&argv.join(" "));
+    }
+}
+fn run_task(argv: &[String]) {
+    let name = argv.join(" ");
+    if name == "@persist" {
+        // Built in: only PID 1 can change its own root.
+        match flint_dev::persist::setup() {
+            Ok(Some(dev)) => flint_info!("files and settings are kept on {dev}"),
+            Ok(None) => flint_info!("live session: changes are not kept after a reboot"),
+            Err(e) => flint_warn!("{e}; changes are not kept after a reboot"),
         }
-        let mut child = match spawn::command(argv, None).and_then(|mut c| c.spawn()) {
-            Ok(c) => c,
-            Err(e) => {
-                flint_err!("cannot run boot task `{name}`: {e}");
-                continue;
+        return;
+    }
+    let mut child = match spawn::command(argv, None).and_then(|mut c| c.spawn()) {
+        Ok(c) => c,
+        Err(e) => {
+            flint_err!("cannot run boot task `{name}`: {e}");
+            return;
+        }
+    };
+    let deadline = Instant::now() + TASK_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    flint_warn!("boot task `{name}` failed: {status}");
+                }
+                break;
             }
-        };
-        let deadline = Instant::now() + TASK_TIMEOUT;
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    if !status.success() {
-                        flint_warn!("boot task `{name}` failed: {status}");
-                    }
-                    break;
-                }
-                Ok(None) if Instant::now() >= deadline => {
-                    flint_err!("boot task `{name}` timed out after {TASK_TIMEOUT:?}, killing it");
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break;
-                }
-                Ok(None) => thread::sleep(Duration::from_millis(2)),
-                Err(e) => {
-                    flint_err!("waiting for boot task `{name}`: {e}");
-                    break;
-                }
+            Ok(None) if Instant::now() >= deadline => {
+                flint_err!("boot task `{name}` timed out after {TASK_TIMEOUT:?}, killing it");
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(2)),
+            Err(e) => {
+                flint_err!("waiting for boot task `{name}`: {e}");
+                break;
             }
         }
     }

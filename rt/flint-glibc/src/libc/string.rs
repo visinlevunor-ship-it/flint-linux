@@ -696,6 +696,14 @@ unsafe fn to_unsigned(r: Option<(u64, bool, bool)>, max: u64) -> u64 {
     }
 }
 
+/// strtol and strtoul for text already taken apart by scanf.
+pub unsafe fn strtol_base(s: *const c_char, base: c_int, c23: bool) -> i64 {
+    to_signed(parse_int(s, ptr::null_mut(), base, c23), i64::MIN, i64::MAX)
+}
+pub unsafe fn strtoul_base(s: *const c_char, base: c_int, c23: bool) -> u64 {
+    to_unsigned(parse_int(s, ptr::null_mut(), base, c23), u64::MAX)
+}
+
 macro_rules! strto {
     ($name:ident, $c23:expr, $ty:ty, signed) => {
         #[no_mangle]

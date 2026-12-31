@@ -83,7 +83,7 @@ macro_rules! x87 {
     };
 }
 
-fn log2_(x: f64) -> f64 {
+pub fn log2_(x: f64) -> f64 {
     log2_raw(x)
 }
 fn log2_raw(x: f64) -> f64 {
@@ -91,7 +91,7 @@ fn log2_raw(x: f64) -> f64 {
     x87!(v, "fld1", "fld qword ptr [{p}]", "fyl2x", "fstp qword ptr [{p}]");
     v
 }
-fn log10_(x: f64) -> f64 {
+pub fn log10_(x: f64) -> f64 {
     pos_nan(log10_raw(x), x)
 }
 fn log10_raw(x: f64) -> f64 {
@@ -99,7 +99,7 @@ fn log10_raw(x: f64) -> f64 {
     x87!(v, "fldlg2", "fld qword ptr [{p}]", "fyl2x", "fstp qword ptr [{p}]");
     v
 }
-fn log1p_(x: f64) -> f64 {
+pub fn log1p_(x: f64) -> f64 {
     if x.is_nan() {
         return x;
     }
@@ -133,7 +133,7 @@ fn exp2_x87(x: f64) -> f64 {
     );
     v
 }
-fn exp2_(x: f64) -> f64 {
+pub fn exp2_(x: f64) -> f64 {
     if x.is_nan() {
         return x;
     }
@@ -145,7 +145,7 @@ fn exp2_(x: f64) -> f64 {
     }
     exp2_x87(x)
 }
-fn expm1_(x: f64) -> f64 {
+pub fn expm1_(x: f64) -> f64 {
     if x.is_nan() {
         return x;
     }
@@ -181,7 +181,7 @@ fn expm1_(x: f64) -> f64 {
     }
     v
 }
-fn asin_(x: f64) -> f64 {
+pub fn asin_(x: f64) -> f64 {
     pos_nan(asin_raw(x), x)
 }
 fn asin_raw(x: f64) -> f64 {
@@ -200,7 +200,7 @@ fn asin_raw(x: f64) -> f64 {
     );
     v
 }
-fn acos_(x: f64) -> f64 {
+pub fn acos_(x: f64) -> f64 {
     pos_nan(acos_raw(x), x)
 }
 fn acos_raw(x: f64) -> f64 {
@@ -377,35 +377,40 @@ pub extern "C" fn nearbyintf(x: f32) -> f32 {
 }
 #[no_mangle]
 pub extern "C" fn lrint(x: f64) -> c_long {
-    rint_(x) as c_long
+    whole(rint_(x))
 }
 #[no_mangle]
 pub extern "C" fn lrintf(x: f32) -> c_long {
-    rint_(x as f64) as c_long
+    whole(rint_(x as f64))
 }
 #[no_mangle]
 pub extern "C" fn llrint(x: f64) -> i64 {
-    rint_(x) as i64
+    whole(rint_(x))
 }
 #[no_mangle]
 pub extern "C" fn llrintf(x: f32) -> i64 {
-    rint_(x as f64) as i64
+    whole(rint_(x as f64))
 }
 #[no_mangle]
 pub extern "C" fn lround(x: f64) -> c_long {
-    round_(x) as c_long
+    whole(round_(x))
 }
 #[no_mangle]
 pub extern "C" fn lroundf(x: f32) -> c_long {
-    round_(x as f64) as c_long
+    whole(round_(x as f64))
 }
 #[no_mangle]
 pub extern "C" fn llround(x: f64) -> i64 {
-    round_(x) as i64
+    whole(round_(x))
 }
 #[no_mangle]
 pub extern "C" fn llroundf(x: f32) -> i64 {
-    round_(x as f64) as i64
+    whole(round_(x as f64))
+}
+
+/// To an integer as the CPU does it: anything that does not fit is the lowest one.
+fn whole(x: f64) -> i64 {
+    if (-9223372036854775808.0..9223372036854775808.0).contains(&x) { x as i64 } else { i64::MIN }
 }
 
 // --- exact operations ----------------------------------------------------------------------------
@@ -452,11 +457,11 @@ pub extern "C" fn fmax(x: f64, y: f64) -> f64 {
 }
 #[no_mangle]
 pub extern "C" fn fminf(x: f32, y: f32) -> f32 {
-    fmin(x as f64, y as f64) as f32
+    if x.is_nan() || !y.is_nan() && !(x < y) { y } else { x }
 }
 #[no_mangle]
 pub extern "C" fn fmaxf(x: f32, y: f32) -> f32 {
-    fmax(x as f64, y as f64) as f32
+    if x.is_nan() || !y.is_nan() && !(x > y) { y } else { x }
 }
 #[no_mangle]
 pub extern "C" fn fdim(x: f64, y: f64) -> f64 {
@@ -468,37 +473,30 @@ pub extern "C" fn fdim(x: f64, y: f64) -> f64 {
         0.0
     }
 }
-#[no_mangle]
 pub extern "C" fn sqrt(x: f64) -> f64 {
     sqrt_(x)
 }
-#[no_mangle]
 pub extern "C" fn sqrtf(x: f32) -> f32 {
     sqrtf_(x)
 }
-#[no_mangle]
 pub extern "C" fn fmod(x: f64, y: f64) -> f64 {
     if x.is_nan() || y.is_nan() {
         return x + y;
     }
     fmod_(x, y)
 }
-#[no_mangle]
 pub extern "C" fn fmodf(x: f32, y: f32) -> f32 {
     fmod_(x as f64, y as f64) as f32
 }
-#[no_mangle]
 pub extern "C" fn remainder(x: f64, y: f64) -> f64 {
     if x.is_nan() || y.is_nan() {
         return x + y;
     }
     remainder_(x, y)
 }
-#[no_mangle]
 pub extern "C" fn remainderf(x: f32, y: f32) -> f32 {
     remainder_(x as f64, y as f64) as f32
 }
-#[no_mangle]
 pub extern "C" fn drem(x: f64, y: f64) -> f64 {
     remainder_(x, y)
 }
@@ -543,29 +541,23 @@ pub unsafe extern "C" fn frexp(x: f64, e: *mut c_int) -> f64 {
 pub unsafe extern "C" fn frexpf(x: f32, e: *mut c_int) -> f32 {
     frexp(x as f64, e) as f32
 }
-#[no_mangle]
 pub extern "C" fn scalbn(x: f64, k: c_int) -> f64 {
     scalbn_(x, k)
 }
-#[no_mangle]
 pub extern "C" fn scalbnf(x: f32, k: c_int) -> f32 {
     // exact in double over float's whole range, then one rounding
     scalbn_(x as f64, k.clamp(-400, 400)) as f32
 }
-#[no_mangle]
 pub extern "C" fn scalbln(x: f64, k: c_long) -> f64 {
     scalbn_(x, k.clamp(-100000, 100000) as i32)
 }
-#[no_mangle]
 pub extern "C" fn ldexp(x: f64, k: c_int) -> f64 {
     scalbn_(x, k)
 }
-#[no_mangle]
 pub extern "C" fn ldexpf(x: f32, k: c_int) -> f32 {
     scalbnf(x, k)
 }
-#[no_mangle]
-pub extern "C" fn ilogb(x: f64) -> c_int {
+fn ilogb(x: f64) -> c_int {
     if x == 0.0 {
         return i32::MIN;
     }
@@ -806,30 +798,29 @@ pub extern "C" fn fma(a: f64, b: f64, c: f64) -> f64 {
 }
 #[no_mangle]
 pub extern "C" fn fmaf(a: f32, b: f32, c: f32) -> f32 {
-    // the product of two floats is exact in double; the sum is rounded twice, which differs
-    // from one rounding only in rare halfway cases
-    fma(a as f64, b as f64, c as f64) as f32
+    if has_fma() {
+        let mut r = a;
+        // SAFETY: the CPU and OS support FMA3 (checked above).
+        unsafe { asm!("vfmadd213ss {r}, {b}, {c}", r = inout(xmm_reg) r, b = in(xmm_reg) b, c = in(xmm_reg) c, options(pure, nomem, nostack)) };
+        return r;
+    }
+    super::mathx::soft_fmaf(a, b, c)
 }
 
 // --- transcendental --------------------------------------------------------------------------------
 
-#[no_mangle]
 pub extern "C" fn log2(x: f64) -> f64 {
     log2_(x)
 }
-#[no_mangle]
 pub extern "C" fn log10(x: f64) -> f64 {
     log10_(x)
 }
-#[no_mangle]
 pub extern "C" fn log1p(x: f64) -> f64 {
     log1p_(x)
 }
-#[no_mangle]
 pub extern "C" fn exp2(x: f64) -> f64 {
     exp2_(x)
 }
-#[no_mangle]
 pub extern "C" fn exp10(x: f64) -> f64 {
     if x.is_nan() {
         return x;
@@ -859,27 +850,21 @@ pub extern "C" fn exp10(x: f64) -> f64 {
     );
     v
 }
-#[no_mangle]
 pub extern "C" fn expm1(x: f64) -> f64 {
     expm1_(x)
 }
-#[no_mangle]
 pub extern "C" fn asin(x: f64) -> f64 {
     asin_(x)
 }
-#[no_mangle]
 pub extern "C" fn acos(x: f64) -> f64 {
     acos_(x)
 }
-#[no_mangle]
 pub extern "C" fn tan(x: f64) -> f64 {
     tan_(x)
 }
-#[no_mangle]
 pub extern "C" fn hypot(x: f64, y: f64) -> f64 {
     hypot_(x, y)
 }
-#[no_mangle]
 pub unsafe extern "C" fn sincos(x: f64, s: *mut f64, c: *mut f64) {
     *s = sin(x);
     *c = cos(x);
@@ -915,7 +900,6 @@ fn cosh_sinh(a: f64, s: f64) -> f64 {
     );
     v
 }
-#[no_mangle]
 pub extern "C" fn sinh(x: f64) -> f64 {
     let a = fabs_(x);
     if !a.is_finite() {
@@ -935,7 +919,6 @@ pub extern "C" fn sinh(x: f64) -> f64 {
     };
     copysign_(r, x)
 }
-#[no_mangle]
 pub extern "C" fn cosh(x: f64) -> f64 {
     let a = fabs_(x);
     if a.is_nan() {
@@ -987,7 +970,6 @@ pub extern "C" fn asinh(x: f64) -> f64 {
     };
     copysign_(r, x)
 }
-#[no_mangle]
 pub extern "C" fn acosh(x: f64) -> f64 {
     if x.is_nan() {
         return x;
@@ -1004,7 +986,6 @@ pub extern "C" fn acosh(x: f64) -> f64 {
     let t = x - 1.0;
     log1p_(t + sqrt_(2.0 * t + t * t))
 }
-#[no_mangle]
 pub extern "C" fn atanh(x: f64) -> f64 {
     let a = fabs_(x);
     if a.is_nan() {
@@ -1151,7 +1132,6 @@ fn tan_small(x: f64) -> f64 {
 
 const BIG: f64 = 1.0e6;
 
-#[no_mangle]
 pub extern "C" fn sin(x: f64) -> f64 {
     if !x.is_finite() {
         return if x.is_nan() { x } else { NNAN };
@@ -1167,7 +1147,6 @@ pub extern "C" fn sin(x: f64) -> f64 {
         _ => -cos_dd(h, l),
     }
 }
-#[no_mangle]
 pub extern "C" fn cos(x: f64) -> f64 {
     if !x.is_finite() {
         return if x.is_nan() { x } else { NNAN };
@@ -1183,7 +1162,7 @@ pub extern "C" fn cos(x: f64) -> f64 {
         _ => sin_dd(h, l),
     }
 }
-fn tan_(x: f64) -> f64 {
+pub fn tan_(x: f64) -> f64 {
     if !x.is_finite() {
         return if x.is_nan() { x } else { NNAN };
     }
@@ -1202,11 +1181,9 @@ fn tan_(x: f64) -> f64 {
         c + l * (1.0 + c * c)
     }
 }
-#[no_mangle]
 pub extern "C" fn exp(x: f64) -> f64 {
     fm::exp(x)
 }
-#[no_mangle]
 pub extern "C" fn log(x: f64) -> f64 {
     if x < 0.0 {
         return NNAN;
@@ -1217,7 +1194,6 @@ pub extern "C" fn log(x: f64) -> f64 {
 pub extern "C" fn atan(x: f64) -> f64 {
     fm::atan(x)
 }
-#[no_mangle]
 pub extern "C" fn atan2(y: f64, x: f64) -> f64 {
     fm::atan2(y, x)
 }
@@ -1256,7 +1232,6 @@ fn is_odd_int(y: f64) -> bool {
     (y as i64) & 1 == 1
 }
 
-#[no_mangle]
 pub extern "C" fn pow(x: f64, y: f64) -> f64 {
     // C99 Annex F special cases
     if y == 0.0 || x == 1.0 {
@@ -1323,41 +1298,20 @@ macro_rules! via_double {
     };
 }
 via_double! {
-    sinf => sin,
-    cosf => cos,
-    tanf => tan_,
-    asinf => asin_,
-    acosf => acos_,
     atanf => fm::atan,
-    expf => exp,
-    exp2f => exp2_,
-    expm1f => expm1_,
-    exp10f => exp10,
-    logf => log,
-    log2f => log2_,
-    log10f => log10_,
-    log1pf => log1p_,
-    sinhf => sinh,
-    coshf => cosh,
     tanhf => tanh,
     asinhf => asinh,
-    acoshf => acosh,
-    atanhf => atanh,
     cbrtf => cbrt,
 }
-#[no_mangle]
 pub extern "C" fn powf(x: f32, y: f32) -> f32 {
     pow(x as f64, y as f64) as f32
 }
-#[no_mangle]
 pub extern "C" fn atan2f(y: f32, x: f32) -> f32 {
     fm::atan2(y as f64, x as f64) as f32
 }
-#[no_mangle]
 pub extern "C" fn hypotf(x: f32, y: f32) -> f32 {
     hypot_(x as f64, y as f64) as f32
 }
-#[no_mangle]
 pub unsafe extern "C" fn sincosf(x: f32, s: *mut f32, c: *mut f32) {
     *s = sin(x as f64) as f32;
     *c = cos(x as f64) as f32;
@@ -1443,26 +1397,6 @@ global_asm!(
     "fabs",
     "ret",
     ".size fabsl, . - fabsl",
-    ".globl sqrtl",
-    ".type sqrtl,@function",
-    "sqrtl:",
-    "fld tbyte ptr [rsp + 8]",
-    "fsqrt",
-    "ret",
-    ".size sqrtl, . - sqrtl",
-    ".globl ldexpl",
-    ".type ldexpl,@function",
-    "ldexpl:",
-    ".globl scalbnl",
-    ".type scalbnl,@function",
-    "scalbnl:",
-    "mov dword ptr [rsp - 4], edi",
-    "fild dword ptr [rsp - 4]",
-    "fld tbyte ptr [rsp + 8]",
-    "fscale",
-    "fstp st(1)",
-    "ret",
-    ".size ldexpl, . - ldexpl",
     ".globl frexpl",
     ".type frexpl,@function",
     "frexpl:",
@@ -1474,19 +1408,6 @@ global_asm!(
     "pop rbx",
     "ret",
     ".size frexpl, . - frexpl",
-    ".globl fmodl",
-    ".type fmodl,@function",
-    "fmodl:",
-    "fld tbyte ptr [rsp + 24]",
-    "fld tbyte ptr [rsp + 8]",
-    "2:",
-    "fprem",
-    "fnstsw ax",
-    "test ah, 4",
-    "jnz 2b",
-    "fstp st(1)",
-    "ret",
-    ".size fmodl, . - fmodl",
     frexp = sym __flint_frexpl,
 );
 

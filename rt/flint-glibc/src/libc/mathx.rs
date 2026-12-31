@@ -5,6 +5,7 @@
 //! A long double is passed on the stack and returned on the x87 stack, which Rust has no type
 //! for: `x87!` writes the few instructions that hand Rust pointers instead.
 
+use super::flt::{self, Text};
 use super::num::{self, Class, Ctx, Fmt, Num, Pair};
 use crate::fl;
 
@@ -99,16 +100,23 @@ fn run<R>(f: &'static Fmt, work: impl FnOnce(&mut Ctx) -> R) -> R {
     let e = fl::errno::get();
     let (r, flags) = flagged(f, work);
     let new = if flags & num::INVALID != 0 { 33 } else { 34 };
-    fl::errno::set(if flags & (num::INVALID | num::POLE | num::OVER | num::UNDER) != 0 { new } else { e });
+    fl::errno::set(if flags & (num::INVALID | num::POLE | num::OVER | num::VANISHED | num::INNER) != 0 { new } else { e });
+    r
+}
+fn mostly_quiet<R>(f: &'static Fmt, work: impl FnOnce(&mut Ctx) -> R) -> R {
+    let (r, flags) = flagged(f, work);
+    if flags & num::INNER != 0 {
+        fl::errno::set(34);
+    }
     r
 }
 /// The same without errno, which glibc's complex functions leave alone.
-fn flagged<R>(f: &'static Fmt, work: impl FnOnce(&mut Ctx) -> R) -> (R, u8) {
+fn flagged<R>(f: &'static Fmt, work: impl FnOnce(&mut Ctx) -> R) -> (R, u16) {
     let mut c = Ctx { f, mode: (super::math::fegetround() >> 10) as u8, flags: 0 };
     let r = work(&mut c);
-    let has = |b: u8| c.flags & b != 0;
+    let has = |b: u16| c.flags & b != 0;
     let mut e = 0;
-    for (bits, flag) in [(num::INVALID | num::QUIET_INVALID, 1), (num::POLE | num::QUIET_POLE, 4), (num::OVER, 8), (num::UNDER, 16), (num::INEXACT, 32)] {
+    for (bits, flag) in [(num::INVALID | num::QUIET_INVALID, 1), (num::POLE | num::QUIET_POLE, 4), (num::OVER | num::QUIET_OVER, 8), (num::UNDER, 16), (num::INEXACT, 32)] {
         if has(bits) {
             e |= flag;
         }
@@ -126,8 +134,9 @@ fn one<T: Real>(f: fn(&mut Ctx, Num) -> Num, x: T) -> T {
 fn two<T: Real>(f: fn(&mut Ctx, Num, Num) -> Num, x: T, y: T) -> T {
     T::join(run(T::F, |c| f(c, x.split(), y.split())))
 }
+/// fma, which leaves errno alone.
 fn three<T: Real>(f: fn(&mut Ctx, Num, Num, Num) -> Num, x: T, y: T, z: T) -> T {
-    T::join(run(T::F, |c| f(c, x.split(), y.split(), z.split())))
+    T::join(flagged(T::F, |c| f(c, x.split(), y.split(), z.split())).0)
 }
 fn to_int<T: Real>(f: fn(&mut Ctx, Num) -> i64, x: T) -> i64 {
     run(T::F, |c| f(c, x.split()))
@@ -147,11 +156,11 @@ fn complex_in<T: Real>(z: Complex<T>) -> Pair {
     [z.re.split(), z.im.split()]
 }
 fn complex<T: Real>(f: fn(&mut Ctx, Pair) -> Pair, z: Complex<T>) -> Complex<T> {
-    let [a, b] = flagged(T::F, |c| f(c, complex_in(z))).0;
+    let [a, b] = mostly_quiet(T::F, |c| f(c, complex_in(z)));
     Complex { re: T::join(a), im: T::join(b) }
 }
 fn complex_power<T: Real>(f: fn(&mut Ctx, Pair, Pair) -> Pair, z: Complex<T>, w: Complex<T>) -> Complex<T> {
-    let [a, b] = flagged(T::F, |c| f(c, complex_in(z), complex_in(w))).0;
+    let [a, b] = mostly_quiet(T::F, |c| f(c, complex_in(z), complex_in(w)));
     Complex { re: T::join(a), im: T::join(b) }
 }
 fn part<T: Real>(f: fn(&mut Ctx, Pair) -> Num, z: Complex<T>) -> T {
@@ -170,7 +179,7 @@ pub struct Complex<T> {
 macro_rules! x87 {
     ($name:ident, $after:tt, |$a:ident, $r:ident, $i:ident, $j:ident| $body:expr) => {
         const _: () = {
-            unsafe extern "C" fn body($a: *const X87, $r: *mut X87, $i: u64, $j: u64) -> x87!(@type $after) {
+            unsafe extern "C" fn body($a: *const $crate::libc::mathx::X87, $r: *mut $crate::libc::mathx::X87, $i: u64, $j: u64) -> $crate::libc::mathx::x87!(@type $after) {
                 $body
             }
             #[unsafe(naked)]
@@ -183,7 +192,7 @@ macro_rules! x87 {
                 "sub rsp, 40",
                 "mov rsi, rsp",
                 "call {f}",
-                x87!(@load $after),
+                $crate::libc::mathx::x87!(@load $after),
                 "add rsp, 40",
                 "ret",
                 f = sym body
@@ -201,6 +210,8 @@ macro_rules! x87 {
     (@load complex) => { "fld tbyte ptr [rsp + 16]\nfld tbyte ptr [rsp]" };
     (@load $other:tt) => { "" };
 }
+pub(crate) use x87;
+
 /// Define a C function that returns a long double but takes none; the place for it goes in `$reg`,
 /// the first register for integers that the arguments leave free.
 macro_rules! to_x87 {
@@ -420,12 +431,12 @@ macro_rules! lgamma {
 }
 macro_rules! remquo {
     ($f:path: $($k:tt $name:ident),*) => { $(remquo!(@$k $f, $name);)* };
-    (@l $f:path, $name:ident) => { x87!($name, real, |a, r, i, _j| { let (z, k) = run(X87::F, |c| $f(c, (*a).split(), (*a.add(1)).split())); *(i as *mut c_int) = k as c_int; *r = X87::join(z) }); };
+    (@l $f:path, $name:ident) => { x87!($name, real, |a, r, i, _j| { let (z, k) = flagged(X87::F, |c| $f(c, (*a).split(), (*a.add(1)).split())).0; *(i as *mut c_int) = k as c_int; *r = X87::join(z) }); };
     (@$k:tt $f:path, $name:ident) => {
         const _: () = {
             type T = t!($k);
             #[no_mangle]
-            pub unsafe extern "C" fn $name(x: T, y: T, n: *mut c_int) -> T { let (z, k) = run(T::F, |c| $f(c, x.split(), y.split())); *n = k as c_int; T::join(z) }
+            pub unsafe extern "C" fn $name(x: T, y: T, n: *mut c_int) -> T { let (z, k) = flagged(T::F, |c| $f(c, x.split(), y.split())).0; *n = k as c_int; T::join(z) }
         };
     };
 }
@@ -499,35 +510,39 @@ macro_rules! set_payload {
 }
 
 /// Sums, products and so on of one format, rounded once to a smaller one.
-fn narrow<S: Real, T: Real>(f: impl FnOnce(&mut Ctx, &dyn Fn(S) -> Num) -> Num) -> T {
+fn narrow<S: Real, T: Real>(errno: bool, f: impl FnOnce(&mut Ctx, &dyn Fn(S) -> Num) -> Num) -> T {
     // A NaN keeps the top of its payload.
     let to = |x: S| {
         let n = x.split();
         if n.class == Class::Nan { Num { m: if S::F.p >= T::F.p { n.m >> (S::F.p - T::F.p) } else { n.m << (T::F.p - S::F.p) }, ..n } } else { n }
     };
-    T::join(run(T::F, |c| f(c, &to)))
+    let (r, flags) = flagged(T::F, |c| f(c, &to));
+    if errno && flags & (num::INVALID | num::POLE | num::OVER | num::VANISHED) != 0 {
+        fl::errno::set(if flags & num::INVALID != 0 { 33 } else { 34 });
+    }
+    T::join(r)
 }
 macro_rules! narrowing {
-    ($shape:ident, $($x:ident $n:tt),+) => {
+    ($shape:ident, $errno:literal, $($x:ident $n:tt),+) => {
         macro_rules! $shape {
             ($$f:path: l from q $$name:ident) => {
-                to_x87!($$name, "rdi", |$($x: f128),+| narrow(|c, to| $$f(c, $(to($x)),+)));
+                to_x87!($$name, "rdi", |$($x: f128),+| narrow($errno, |c, to| $$f(c, $(to($x)),+)));
             };
             ($$f:path: $$to:tt from l $$name:ident) => {
-                x87!($$name, $$to, |a, _r, _i, _j| narrow(|c, to| $$f(c, $(to(*a.add($n))),+)));
+                x87!($$name, $$to, |a, _r, _i, _j| narrow($errno, |c, to| $$f(c, $(to(*a.add($n))),+)));
             };
             ($$f:path: $$to:tt from $$from:tt $$name:ident) => {
                 #[no_mangle]
                 pub extern "C" fn $$name($($x: t!($$from)),+) -> t!($$to) {
-                    narrow(|c, to| $$f(c, $(to($x)),+))
+                    narrow($errno, |c, to| $$f(c, $(to($x)),+))
                 }
             };
         }
     };
 }
-narrowing!(narrow1, x 0);
-narrowing!(narrow2, x 0, y 1);
-narrowing!(narrow3, x 0, y 1, z 2);
+narrowing!(narrow1, true, x 0);
+narrowing!(narrow2, true, x 0, y 1);
+narrowing!(narrow3, false, x 0, y 1, z 2);
 
 /// The sign of Γ(x) from the last lgamma.
 #[no_mangle]
@@ -543,24 +558,9 @@ unsafe fn canonical(x: *const X87, long: bool) -> bool {
 }
 x87!(__iscanonicall, int, |a, _r, _i, _j| i64::from(canonical(a, true)));
 
-/// The payload nan("...") asks for: a whole number in C's notation, or nothing.
-unsafe fn tag(s: *const u8) -> u128 {
-    let mut p = s;
-    let base = if *p != b'0' { 10 } else if *p.add(1) | 32 == b'x' { 16 } else { 8 };
-    if base == 16 {
-        p = p.add(2);
-    }
-    let mut v = 0u64;
-    while *p != 0 {
-        let Some(d) = (*p as char).to_digit(base) else { return 0 };
-        v = v.saturating_mul(u64::from(base)).saturating_add(u64::from(d));
-        p = p.add(1);
-    }
-    u128::from(v)
-}
 unsafe fn quiet_nan<T: Real>(s: *const u8) -> T {
     let q = 1 << (T::F.p - 2);
-    T::join(Num { neg: false, class: Class::Nan, m: q | tag(s) & (q - 1), e: 0 })
+    T::join(Num { neg: false, class: Class::Nan, m: q | flt::tag_value(fl::mem::cstr(s)) & (q - 1), e: 0 })
 }
 to_x87!(nanl, "rsi", |s: *const u8| quiet_nan(s));
 #[no_mangle]
@@ -626,7 +626,7 @@ fromfp!(num::ufromfp: d ufromfp, f ufromfpf, l ufromfpl, q ufromfpf128);
 fromfp!(num::ufromfpx: d ufromfpx, f ufromfpxf, l ufromfpxl, q ufromfpxf128);
 kind!(num::finite: d finite, f finitef, l finitel, d __finite, f __finitef, l __finitel, q __finitef128);
 kind!(num::fpclassify: d __fpclassify, f __fpclassifyf, l __fpclassifyl, q __fpclassifyf128);
-int!(num::ilogb: f ilogbf, l ilogbl, q ilogbf128);
+int!(num::ilogb: d ilogb, f ilogbf, l ilogbl, q ilogbf128);
 kind!(num::isinf: d isinf, f isinff, l isinfl, d __isinf, f __isinff, l __isinfl, q __isinff128);
 kind!(num::isnan: d isnan, f isnanf, l isnanl, d __isnan, f __isnanf, l __isnanl, q __isnanf128);
 kind!(num::issignaling: d __issignaling, f __issignalingf, l __issignalingl, q __issignalingf128);
@@ -690,7 +690,7 @@ part!(num::cimag: d cimag, f cimagf, l cimagl, q cimagf128);
 part!(num::creal: d creal, f crealf, l creall, q crealf128);
 payload!(num::getpayload: d getpayload, f getpayloadf, l getpayloadl, q getpayloadf128);
 remquo!(num::remquo: d remquo, f remquof, l remquol, q remquof128);
-scale_int!(num::scalbn: q ldexpf128, q scalbnf128);
+scale_int!(num::scalbn: l ldexpl, l scalbnl, q ldexpf128, q scalbnf128);
 scale_long!(num::scalbn: f scalblnf, l scalblnl, q scalblnf128);
 set_payload!(false; d setpayload, f setpayloadf, l setpayloadl, q setpayloadf128);
 set_payload!(true; d setpayloadsig, f setpayloadsigf, l setpayloadsigl, q setpayloadsigf128);
@@ -711,7 +711,7 @@ two!(num::fminimum_mag: d fminimum_mag, f fminimum_magf, l fminimum_magl, q fmin
 two!(num::fminimum_mag_num: d fminimum_mag_num, f fminimum_mag_numf, l fminimum_mag_numl, q fminimum_mag_numf128);
 two!(num::fminimum_num: d fminimum_num, f fminimum_numf, l fminimum_numl, q fminimum_numf128);
 two!(num::fminmag: d fminmag, f fminmagf, l fminmagl, q fminmagf128);
-two!(num::fmod: q fmodf128);
+two!(num::fmod: l fmodl, q fmodf128);
 two!(num::hypot: l hypotl, q hypotf128);
 two!(num::nextafter: l nextafterl, l nexttowardl, q nextafterf128);
 two!(num::pow: l powl, q powf128);
@@ -757,3 +757,203 @@ narrow1!(num::sqrt: f from l fsqrtl);
 narrow1!(num::sqrt: f from q f32sqrtf128);
 narrow1!(num::sqrt: d from q f64sqrtf128);
 narrow1!(num::sqrt: l from q f64xsqrtf128);
+
+// --- float and double functions from `math`, with errno --------------------------------------------
+
+use super::math;
+
+/// Set errno as the result calls for: no value for numbers given, an infinity out of finite
+/// numbers, or nothing left of a value that is not zero.
+fn check(r: f64, nan: bool, finite: bool, nonzero: bool) -> f64 {
+    if r.is_nan() {
+        if !nan {
+            fl::errno::set(33);
+        }
+    } else if finite && (r.is_infinite() || nonzero && r == 0.0) {
+        fl::errno::set(34);
+    }
+    r
+}
+macro_rules! checked {
+    ($($name:ident $namef:ident $f:path, $nonzero:literal;)*) => { $(
+        #[no_mangle]
+        pub extern "C" fn $name(x: f64) -> f64 {
+            check($f(x), x.is_nan(), x.is_finite(), $nonzero)
+        }
+        #[no_mangle]
+        pub extern "C" fn $namef(x: f32) -> f32 {
+            check(($f(f64::from(x)) as f32).into(), x.is_nan(), x.is_finite(), $nonzero) as f32
+        }
+    )* };
+}
+checked! {
+    sin sinf math::sin, false;
+    cos cosf math::cos, false;
+    tan tanf math::tan_, false;
+    asin asinf math::asin_, false;
+    acos acosf math::acos_, false;
+    acosh acoshf math::acosh, false;
+    atanh atanhf math::atanh, false;
+    sinh sinhf math::sinh, false;
+    cosh coshf math::cosh, false;
+    exp expf math::exp, true;
+    exp2 exp2f math::exp2_, true;
+    exp10 exp10f math::exp10, true;
+    expm1 expm1f math::expm1_, false;
+    log logf math::log, false;
+    log2 log2f math::log2_, false;
+    log10 log10f math::log10_, false;
+    log1p log1pf math::log1p_, false;
+}
+macro_rules! checked2 {
+    ($($name:ident $t:ty, |$x:ident, $y:ident| $f:expr, $nonzero:expr;)*) => { $(
+        #[no_mangle]
+        pub extern "C" fn $name($x: $t, $y: $t) -> $t {
+            check(f64::from($f), $x.is_nan() || $y.is_nan(), $x.is_finite() && $y.is_finite(), $nonzero) as $t
+        }
+    )* };
+}
+checked2! {
+    pow f64, |x, y| math::pow(x, y), x != 0.0;
+    powf f32, |x, y| math::powf(x, y), x != 0.0;
+    atan2 f64, |y, x| math::atan2(y, x), y != 0.0;
+    atan2f f32, |y, x| math::atan2f(y, x), y != 0.0;
+    hypot f64, |x, y| math::hypot(x, y), false;
+    hypotf f32, |x, y| math::hypotf(x, y), false;
+    fmod f64, |x, y| math::fmod(x, y), false;
+    fmodf f32, |x, y| math::fmodf(x, y), false;
+    remainder f64, |x, y| math::remainder(x, y), false;
+    remainderf f32, |x, y| math::remainderf(x, y), false;
+    drem f64, |x, y| math::remainder(x, y), false;
+}
+macro_rules! checked_scale {
+    ($($name:ident $t:ty, $n:ty, $f:path;)*) => { $(
+        #[no_mangle]
+        pub extern "C" fn $name(x: $t, n: $n) -> $t {
+            check(f64::from($f(x, n)), x.is_nan(), x.is_finite(), x != 0.0) as $t
+        }
+    )* };
+}
+checked_scale! {
+    ldexp f64, c_int, math::ldexp;
+    ldexpf f32, c_int, math::ldexpf;
+    scalbn f64, c_int, math::scalbn;
+    scalbnf f32, c_int, math::scalbnf;
+    scalbln f64, i64, math::scalbln;
+}
+#[no_mangle]
+pub extern "C" fn sqrt(x: f64) -> f64 {
+    let r = math::sqrt(x);
+    if r.is_nan() && !x.is_nan() {
+        fl::errno::set(33);
+    }
+    r
+}
+#[no_mangle]
+pub extern "C" fn sqrtf(x: f32) -> f32 {
+    let r = math::sqrtf(x);
+    if r.is_nan() && !x.is_nan() {
+        fl::errno::set(33);
+    }
+    r
+}
+x87!(sqrtl, real, |a, r, _i, _j| {
+    // SAFETY: loads and stores one long double each.
+    core::arch::asm!("fld tbyte ptr [{a}]", "fsqrt", "fstp tbyte ptr [{r}]", a = in(reg) a, r = in(reg) r, out("st(0)") _, out("st(1)") _, out("st(2)") _, out("st(3)") _, out("st(4)") _, out("st(5)") _, out("st(6)") _, out("st(7)") _, options(nostack));
+    let nan = |x: X87| x.se & 0x7fff == 0x7fff && x.m << 1 != 0;
+    if nan(*r) && !nan(*a) {
+        fl::errno::set(33);
+    }
+});
+#[no_mangle]
+pub unsafe extern "C" fn sincos(x: f64, s: *mut f64, c: *mut f64) {
+    (*s, *c) = (sin(x), cos(x));
+}
+#[no_mangle]
+pub unsafe extern "C" fn sincosf(x: f32, s: *mut f32, c: *mut f32) {
+    (*s, *c) = (sinf(x), cosf(x));
+}
+/// fmaf without the FMA instruction.
+pub fn soft_fmaf(a: f32, b: f32, c: f32) -> f32 {
+    three(num::fma, a, b, c)
+}
+
+// --- text ----------------------------------------------------------------------------------------------
+
+/// The value of a number read by `flt::read`, with errno and flags.
+pub fn parse<T: Real>(t: &Text, neg: bool) -> T {
+    let (n, flags) = flagged(T::F, |c| flt::to_num(t, neg, c));
+    // Inexact subnormal results count as underflow here.
+    if flags & (num::OVER | num::UNDER) != 0 {
+        fl::errno::set(34);
+    }
+    T::join(n)
+}
+/// strtod for any format, from bytes that end with a NUL.
+pub unsafe fn strto<T: Real>(s: *const u8, end: *mut *mut u8) -> T {
+    let (v, used) = strto_bytes(fl::mem::cstr(s));
+    if !end.is_null() {
+        *end = s.add(used).cast_mut();
+    }
+    v
+}
+/// The same from a slice; also says how many characters it took.
+pub fn strto_bytes<T: Real>(s: &[u8]) -> (T, usize) {
+    match flt::read(s) {
+        Some((t, neg, used)) => (parse(&t, neg), used),
+        None => (T::join(num::zero(false)), 0),
+    }
+}
+macro_rules! strto {
+    ($($name:ident $t:ty;)*) => { $(
+        #[no_mangle]
+        pub unsafe extern "C" fn $name(s: *const u8, end: *mut *mut u8) -> $t {
+            strto(s, end)
+        }
+    )* };
+}
+// The locale (or "group digits" flag) some of these take as a third argument changes nothing.
+strto! {
+    strtof f32; strtof_l f32; __strtof_l f32; __strtof_internal f32;
+    strtod f64; strtod_l f64; __strtod_l f64; __strtod_internal f64;
+    strtof128 f128; strtof128_l f128; __strtof128_internal f128;
+}
+macro_rules! strto_long {
+    ($($name:ident)*) => { $(x87!($name, real, |_a, r, i, j| *r = strto(i as *const u8, j as *mut *mut u8));)* };
+}
+strto_long!(strtold strtold_l __strtold_l __strtold_internal);
+#[no_mangle]
+pub unsafe extern "C" fn atof(s: *const u8) -> f64 {
+    strto(s, core::ptr::null_mut())
+}
+
+/// strfromd and its like: printf with one conversion for one number.
+unsafe fn strfrom<T: Real>(b: *mut u8, n: usize, fmt: *const u8, x: T) -> c_int {
+    super::printf::strfrom(b, n, fmt, x.split(), T::F)
+}
+#[no_mangle]
+pub unsafe extern "C" fn strfromf(b: *mut u8, n: usize, fmt: *const u8, x: f32) -> c_int {
+    strfrom(b, n, fmt, x)
+}
+#[no_mangle]
+pub unsafe extern "C" fn strfromd(b: *mut u8, n: usize, fmt: *const u8, x: f64) -> c_int {
+    strfrom(b, n, fmt, x)
+}
+#[no_mangle]
+pub unsafe extern "C" fn strfromf128(b: *mut u8, n: usize, fmt: *const u8, x: f128) -> c_int {
+    strfrom(b, n, fmt, x)
+}
+// The long double is on the stack; the third argument is in rdx, which x87! overwrites.
+#[unsafe(naked)]
+#[no_mangle]
+unsafe extern "C" fn strfroml() {
+    unsafe extern "C" fn body(b: *mut u8, n: usize, fmt: *const u8, x: *const X87) -> c_int {
+        strfrom(b, n, fmt, *x)
+    }
+    core::arch::naked_asm!("lea rcx, [rsp + 8]", "jmp {f}", f = sym body);
+}
+
+/// A long double rounded to a double.
+pub fn to_double(x: X87) -> f64 {
+    narrow(false, |c, to| num::add(c, to(x), num::zero(x.split().neg)))
+}

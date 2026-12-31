@@ -35,20 +35,24 @@ pub static F64: Fmt = Fmt { p: 53, low: -1074, max: 1024 };
 pub static X80: Fmt = Fmt { p: 64, low: -16445, max: 16384 };
 pub static F128: Fmt = Fmt { p: 113, low: -16494, max: 16384 };
 
-pub const INVALID: u8 = 1; // and errno EDOM
-pub const POLE: u8 = 2; // and errno ERANGE
-pub const OVER: u8 = 4; // and errno ERANGE
-pub const UNDER: u8 = 8; // and errno ERANGE
-pub const QUIET_INVALID: u8 = 16; // the flag, not errno
-pub const QUIET_POLE: u8 = 32;
-pub const INEXACT: u8 = 64;
+pub const INVALID: u16 = 1; // and errno EDOM
+pub const POLE: u16 = 2; // and errno ERANGE
+pub const OVER: u16 = 4; // and errno ERANGE
+pub const UNDER: u16 = 8; // the flag; errno is only set when nothing is left:
+pub const VANISHED: u16 = 16; // errno ERANGE
+pub const QUIET_INVALID: u16 = 32; // the flag, not errno
+pub const QUIET_POLE: u16 = 64;
+pub const QUIET_OVER: u16 = 128;
+pub const INEXACT: u16 = 256;
+/// errno ERANGE even from a complex function.
+pub const INNER: u16 = 512;
 
 /// The format of the result, the rounding mode (0 nearest, 1 down, 2 up, 3 to zero) and what
 /// went wrong.
 pub struct Ctx {
     pub f: &'static Fmt,
     pub mode: u8,
-    pub flags: u8,
+    pub flags: u16,
 }
 
 pub fn zero(neg: bool) -> Num {
@@ -119,6 +123,9 @@ fn less(a: Num, b: Num) -> bool {
 fn same(a: Num, b: Num) -> bool {
     cmp(a, b).is_eq()
 }
+fn num_two(f: &Fmt) -> Num {
+    Num { e: 2 - f.p, ..one(f) }
+}
 fn one(f: &Fmt) -> Num {
     Num { neg: false, class: Finite, m: 1 << (f.p - 1), e: 1 - f.p }
 }
@@ -173,7 +180,11 @@ impl Ctx {
             self.flags |= OVER | INEXACT;
             return if up == Some(false) { self.largest(x.neg) } else { inf(x.neg) };
         }
-        if m == 0 { zero(x.neg) } else { Num { neg: x.neg, class: Finite, m, e: e as i32 } }
+        if m == 0 {
+            self.flags |= VANISHED;
+            return zero(x.neg);
+        }
+        Num { neg: x.neg, class: Finite, m, e: e as i32 }
     }
     fn largest(&self, neg: bool) -> Num {
         Num { neg, class: Finite, m: (1 << self.f.p) - 1, e: self.f.max - self.f.p }
@@ -359,6 +370,9 @@ pub fn lgamma(c: &mut Ctx, x: Num) -> (Num, i64) {
     if x.is_inf() {
         return (inf(false), 1);
     }
+    if same(x, one(c.f)) || same(x, num_two(c.f)) {
+        return (zero(false), 1);
+    }
     if x.is_zero() || x.neg && x.whole() {
         return (c.pole(false), if x.is_zero() && x.neg { -1 } else { 1 });
     }
@@ -384,7 +398,7 @@ fn bessel(c: &mut Ctx, n: i64, x: Num, second: bool) -> Num {
     }
     let flip = flip != (!second && x.neg && n & 1 == 1);
     if x.is_inf() {
-        return zero(flip);
+        return zero(flip && !second && c.f.p != 113);
     }
     if x.is_zero() {
         return if n == 0 { one(c.f) } else { zero(flip) };
@@ -486,7 +500,9 @@ fn to_long(c: &mut Ctx, x: Num, to: To, tell: bool) -> i64 {
         }
     }
     c.flags |= QUIET_INVALID;
-    i64::MIN
+    // The CPU gives the lowest number for whatever does not fit; for _Float128, which it does not
+    // know, the compiler's own conversion goes to the nearer end.
+    if c.f.p == 113 && !x.neg { i64::MAX } else { i64::MIN }
 }
 pub fn lrint(c: &mut Ctx, x: Num) -> i64 {
     let to = current(c);
@@ -610,8 +626,9 @@ pub fn nextafter(c: &mut Ctx, x: Num, y: Num) -> Num {
         return y;
     }
     let r = step(c, x, less(x, y));
+    // For the wider formats glibc raises the flags only.
     if r.is_inf() && !x.is_inf() {
-        c.flags |= OVER;
+        c.flags |= if c.f.p < 64 { OVER } else { QUIET_OVER };
     } else if r.is_zero() || r.m >> (c.f.p - 1) == 0 {
         c.flags |= UNDER;
     }
@@ -762,7 +779,7 @@ pub fn fmax(c: &mut Ctx, x: Num, y: Num) -> Num {
     if let Some(n) = c.quiet(&[x, y]) {
         return if c.flags & QUIET_INVALID != 0 { n } else { number(c, x, y).unwrap_or(n) };
     }
-    if less(x, y) { y } else { x }
+    if less(x, y) || same(x, y) && c.f.p == 64 { y } else { x }
 }
 pub fn fmin(c: &mut Ctx, x: Num, y: Num) -> Num {
     if let Some(n) = c.quiet(&[x, y]) {
@@ -771,10 +788,10 @@ pub fn fmin(c: &mut Ctx, x: Num, y: Num) -> Num {
     if less(y, x) { y } else { x }
 }
 pub fn fmaxmag(c: &mut Ctx, x: Num, y: Num) -> Num {
-    if x.is_nan() || y.is_nan() { fmax(c, x, y) } else { by_size(x, y, true, larger) }
+    if x.is_nan() || y.is_nan() { fmax(c, x, y) } else { by_size(x, y, true, |x, y| if less(y, x) { x } else { y }) }
 }
 pub fn fminmag(c: &mut Ctx, x: Num, y: Num) -> Num {
-    if x.is_nan() || y.is_nan() { fmin(c, x, y) } else { by_size(x, y, false, smaller) }
+    if x.is_nan() || y.is_nan() { fmin(c, x, y) } else { by_size(x, y, false, |x, y| if less(x, y) { x } else { y }) }
 }
 pub fn fmaximum(c: &mut Ctx, x: Num, y: Num) -> Num {
     after_nan!(c, x, y);
@@ -1028,7 +1045,14 @@ pub fn cexp(c: &mut Ctx, z: Pair) -> Pair {
         return lost(c, z);
     }
     let e = grow(big::exp, x);
+    note_vanished(c, e);
     [c.pack(e.mul(big::cos(big_of(y)))), c.pack(e.mul(big::sin(big_of(y))))]
+}
+/// In float and double, glibc's cexp calls exp, whose errno shows when e^x is too small.
+fn note_vanished(c: &mut Ctx, e: Big) {
+    if c.f.p < 64 && e.exp <= i64::from(c.f.low) - 1 {
+        c.flags |= INNER;
+    }
 }
 /// exp, sinh or cosh, tamed for arguments beyond the engine's exponents.
 fn grow(f: fn(Big) -> Big, x: Num) -> Big {
@@ -1115,7 +1139,7 @@ pub fn csinh(c: &mut Ctx, z: Pair) -> Pair {
         if y.is_inf() {
             c.flags |= QUIET_INVALID;
         }
-        return if x.is_zero() || x.is_inf() { [x, c.nan()] } else { [c.nan(), c.nan()] };
+        return if x.is_zero() { [x, c.nan()] } else if x.is_inf() { [inf(false), c.nan()] } else { [c.nan(), c.nan()] };
     }
     if x.is_inf() {
         if y.is_zero() {
@@ -1170,6 +1194,10 @@ pub fn ctanh(c: &mut Ctx, z: Pair) -> Pair {
     [c.pack(sh.mul(ch).div(d)), c.pack(s.mul(k).div(d))]
 }
 pub fn csin(c: &mut Ctx, z: Pair) -> Pair {
+    if z[1].is_inf() && !z[0].finite() {
+        let [im, re] = csinh(c, [z[1], z[0]]);
+        return [re, im];
+    }
     turned(c, z, csinh)
 }
 pub fn ccos(c: &mut Ctx, z: Pair) -> Pair {
@@ -1242,9 +1270,6 @@ pub fn cacos(c: &mut Ctx, z: Pair) -> Pair {
     [c.pack(if x.neg { other } else { k }), c.pack(h).with_sign(!y.neg)]
 }
 pub fn cacosh(c: &mut Ctx, z: Pair) -> Pair {
-    if z[0].is_zero() && z[1].is_nan() {
-        return [c.nan(), c.nan()];
-    }
     let [a, b] = cacos(c, z);
     [b.abs(), if a.is_nan() { a } else { a.with_sign(z[1].neg) }]
 }
@@ -1260,6 +1285,9 @@ pub fn catanh(c: &mut Ctx, z: Pair) -> Pair {
         return if x.is_zero() { [x, c.nan()] } else { lost(c, z) };
     }
     if y.is_zero() && same(x.abs(), one(c.f)) {
+        if c.f.p < 64 {
+            c.flags |= INNER;
+        }
         return [c.pole(x.neg), y];
     }
     let (a, b) = (big_of(x).abs(), big_of(y).abs());
@@ -1280,6 +1308,7 @@ pub fn cpow(c: &mut Ctx, z: Pair, w: Pair) -> Pair {
         let (re, im) = (a.mul(l).sub(b.mul(t)), a.mul(t).add(b.mul(l)));
         if re.exp < 30 && im.exp < 200 {
             let e = big::exp(re);
+            note_vanished(c, e);
             return [c.pack(e.mul(big::cos(im))), c.pack(e.mul(big::sin(im)))];
         }
     }

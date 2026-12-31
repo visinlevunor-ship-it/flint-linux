@@ -5,6 +5,9 @@
 //! arguments (%2$s, used by translated messages) included. Floating point goes through
 //! Rust's exact float formatting.
 
+use super::flt;
+use super::mathx::{Real, X87};
+use super::num::{Class, Fmt, Num};
 use super::stdio::{self, FILE};
 use super::umem;
 use crate::fl;
@@ -58,63 +61,13 @@ impl Va {
         }
     }
     /// long double: always in memory, 16-byte aligned
-    pub unsafe fn ld(&mut self) -> f64 {
+    pub unsafe fn ld(&mut self) -> X87 {
         let v = &mut *self.0;
         let p = ((v.overflow as usize + 15) & !15) as *const u8;
-        let x = ld_to_f64(p);
+        let x = *p.cast::<X87>();
         v.overflow = (p as *mut u8).add(16);
         x
     }
-}
-
-/// x87 80-bit extended to double (rounding toward zero in the last bits).
-pub unsafe fn ld_to_f64(p: *const u8) -> f64 {
-    let m = ptr::read_unaligned(p as *const u64);
-    let se = ptr::read_unaligned(p.add(8) as *const u16);
-    let sign = (se >> 15) as u64;
-    let e = (se & 0x7fff) as i64;
-    let bits = if e == 0x7fff {
-        let frac = if m << 1 != 0 { 1u64 << 51 } else { 0 };
-        (sign << 63) | (0x7ff << 52) | frac
-    } else if m == 0 {
-        sign << 63
-    } else {
-        // normalise
-        let lz = m.leading_zeros() as i64;
-        let m = m << lz;
-        let exp = e - 16383 - lz;
-        if exp > 1023 {
-            (sign << 63) | (0x7ff << 52)
-        } else if exp < -1074 {
-            sign << 63
-        } else if exp < -1022 {
-            let shift = (-1022 - exp) as u32;
-            (sign << 63) | ((m >> 11) >> shift)
-        } else {
-            (sign << 63) | (((exp + 1023) as u64) << 52) | ((m << 1) >> 12)
-        }
-    };
-    f64::from_bits(bits)
-}
-
-pub unsafe fn f64_to_ld(x: f64, p: *mut u8) {
-    let b = x.to_bits();
-    let sign = ((b >> 63) as u16) << 15;
-    let e = ((b >> 52) & 0x7ff) as i64;
-    let f = b & ((1 << 52) - 1);
-    let (m, ex): (u64, u16) = if e == 0x7ff {
-        ((1 << 63) | (f << 11), 0x7fff)
-    } else if e == 0 && f == 0 {
-        (0, 0)
-    } else if e == 0 {
-        let lz = f.leading_zeros() as i64 - 11;
-        ((f << (11 + lz)), (-1022 - lz + 16383) as u16)
-    } else {
-        ((1 << 63) | (f << 11), (e - 1023 + 16383) as u16)
-    };
-    ptr::write_unaligned(p as *mut u64, m);
-    ptr::write_unaligned(p.add(8) as *mut u16, sign | ex);
-    ptr::write_bytes(p.add(10), 0, 6);
 }
 
 // --- output sinks ------------------------------------------------------------------------------
@@ -168,11 +121,16 @@ impl Sink for VecSink {
 struct Counter<'a, S: Sink + ?Sized> {
     sink: &'a mut S,
     n: usize,
+    /// Count characters (wprintf), not bytes.
+    wide: bool,
 }
 impl<'a, S: Sink + ?Sized> Counter<'a, S> {
     fn put(&mut self, b: &[u8]) {
         self.sink.put(b);
-        self.n += b.len();
+        self.n += self.size(b);
+    }
+    fn size(&self, b: &[u8]) -> usize {
+        if self.wide { b.iter().filter(|c| **c & 0xc0 != 0x80).count() } else { b.len() }
     }
     fn pad(&mut self, c: u8, n: usize) {
         self.sink.pad(c, n);
@@ -183,7 +141,7 @@ impl<'a, S: Sink + ?Sized> Counter<'a, S> {
 // --- the formatter -----------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq)]
-enum Len {
+pub enum Len {
     None,
     HH,
     H,
@@ -199,6 +157,8 @@ enum Len {
 enum Arg {
     I(u64),
     D(f64),
+    /// A number of another format than double.
+    F(Num, &'static Fmt),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -208,16 +168,18 @@ enum Ty {
     LDbl,
 }
 
-struct Spec {
-    minus: bool,
-    plus: bool,
-    space: bool,
-    alt: bool,
-    zero: bool,
-    width: usize,
-    prec: Option<usize>,
-    len: Len,
-    conv: u8,
+pub struct Spec {
+    pub minus: bool,
+    pub plus: bool,
+    pub space: bool,
+    pub alt: bool,
+    pub zero: bool,
+    pub width: usize,
+    pub prec: Option<usize>,
+    pub len: Len,
+    pub conv: u8,
+    /// Bits of the program's own length modifiers (register_printf_modifier).
+    pub user: u16,
 }
 
 /// A small fixed buffer for core::fmt output.
@@ -240,23 +202,16 @@ unsafe fn get_arg(va: &mut Va, pos: &Option<Vec<Arg>>, idx: &mut usize, ty: Ty) 
     match ty {
         Ty::Int => Arg::I(va.int()),
         Ty::Dbl => Arg::D(va.dbl()),
-        Ty::LDbl => Arg::D(va.ld()),
+        Ty::LDbl => Arg::F(va.ld().split(), X87::F),
     }
 }
 
 fn as_int(a: Arg) -> u64 {
     match a {
         Arg::I(x) => x,
-        Arg::D(d) => d as i64 as u64,
+        _ => 0,
     }
 }
-fn as_dbl(a: Arg) -> f64 {
-    match a {
-        Arg::D(d) => d,
-        Arg::I(x) => f64::from_bits(x),
-    }
-}
-
 fn conv_type(conv: u8, len: Len) -> Ty {
     match conv {
         b'e' | b'E' | b'f' | b'F' | b'g' | b'G' | b'a' | b'A' => {
@@ -273,7 +228,7 @@ fn conv_type(conv: u8, len: Len) -> Ty {
 /// Parse one conversion after '%' at `fmt[i]`. Returns (spec, next index, positional index,
 /// width-from-arg position, precision-from-arg position).
 fn parse_spec(fmt: &[u8], mut i: usize) -> (Spec, usize, Option<usize>, Option<Option<usize>>, Option<Option<usize>>) {
-    let mut s = Spec { minus: false, plus: false, space: false, alt: false, zero: false, width: 0, prec: None, len: Len::None, conv: 0 };
+    let mut s = Spec { minus: false, plus: false, space: false, alt: false, zero: false, width: 0, prec: None, len: Len::None, conv: 0, user: 0 };
     let num = |i: &mut usize| -> Option<usize> {
         let st = *i;
         let mut v = 0usize;
@@ -337,6 +292,11 @@ fn parse_spec(fmt: &[u8], mut i: usize) -> (Spec, usize, Option<usize>, Option<O
         if i >= fmt.len() {
             break;
         }
+        if let Some((n, bit)) = super::hooks::modifier(&fmt[i..]) {
+            s.user |= bit;
+            i += n;
+            continue;
+        }
         match fmt[i] {
             b'h' => s.len = if s.len == Len::H { Len::HH } else { Len::H },
             b'l' => s.len = if s.len == Len::L { Len::LL } else { Len::L },
@@ -344,6 +304,18 @@ fn parse_spec(fmt: &[u8], mut i: usize) -> (Spec, usize, Option<usize>, Option<O
             b'j' => s.len = Len::J,
             b'z' | b'Z' => s.len = Len::Z,
             b't' => s.len = Len::T,
+            b'w' => {
+                // C23: %w32d, and %wf32d for the fast types
+                let fast = fmt.get(i + 1) == Some(&b'f');
+                i += 1 + usize::from(fast);
+                s.len = match num(&mut i) {
+                    Some(8) => Len::HH,
+                    Some(16) if !fast => Len::H,
+                    Some(32) if !fast => Len::None,
+                    _ => Len::L,
+                };
+                continue;
+            }
             _ => break,
         }
         i += 1;
@@ -399,7 +371,7 @@ unsafe fn read_positional(fmt: &[u8], va: &mut Va) -> Vec<Arg> {
         .map(|t| match t.unwrap_or(Ty::Int) {
             Ty::Int => Arg::I(va.int()),
             Ty::Dbl => Arg::D(va.dbl()),
-            Ty::LDbl => Arg::D(va.ld()),
+            Ty::LDbl => Arg::F(va.ld().split(), X87::F),
         })
         .collect()
 }
@@ -426,7 +398,7 @@ fn has_positional(fmt: &[u8]) -> bool {
 }
 
 fn emit_padded<S: Sink + ?Sized>(o: &mut Counter<S>, s: &Spec, prefix: &[u8], body: &[u8], zero_ok: bool) {
-    let len = prefix.len() + body.len();
+    let len = prefix.len() + o.size(body);
     let pad = s.width.saturating_sub(len);
     if s.minus {
         o.put(prefix);
@@ -538,66 +510,23 @@ fn fixed_form(x: f64, prec: usize) -> Vec<u8> {
     t.b
 }
 
-fn hex_form(x: f64, prec: Option<usize>, upper: bool) -> Vec<u8> {
-    let bits = x.to_bits();
-    let e = ((bits >> 52) & 0x7ff) as i32;
-    let mut frac = bits & ((1u64 << 52) - 1);
-    let (lead, exp) = if e == 0 {
-        if frac == 0 { (0u64, 0) } else { (0u64, -1022) }
-    } else {
-        (1u64, e - 1023)
-    };
-    let mut lead = lead;
-    // 13 hex digits of fraction
-    let mut ndig = 13usize;
-    if let Some(p) = prec {
-        if p < 13 {
-            let drop = (13 - p) * 4;
-            let rem = frac & ((1u64 << drop) - 1);
-            let half = 1u64 << (drop - 1);
-            frac >>= drop;
-            // round half to even
-            if rem > half || (rem == half && frac & 1 == 1) {
-                frac += 1;
-                if frac >> (p * 4) != 0 {
-                    frac &= (1u64 << (p * 4)) - 1;
-                    lead += 1;
-                }
-            }
-            ndig = p;
-        }
-    } else {
-        while ndig > 0 && frac & 0xf == 0 {
-            frac >>= 4;
-            ndig -= 1;
-        }
-    }
-    let hex = if upper { b"0123456789ABCDEF" } else { b"0123456789abcdef" };
-    let mut out = Vec::new();
-    out.extend_from_slice(if upper { b"0X" } else { b"0x" });
-    out.push(hex[lead as usize & 0xf]);
-    let total = prec.map_or(ndig, |p| p.max(ndig));
-    if total > 0 {
-        out.push(b'.');
-        for i in (0..ndig).rev() {
-            out.push(hex[((frac >> (i * 4)) & 0xf) as usize]);
-        }
-        for _ in ndig..total {
-            out.push(b'0');
-        }
-    }
-    out.push(if upper { b'P' } else { b'p' });
-    out.push(if exp < 0 { b'-' } else { b'+' });
-    let mut t = FmtBuf { b: Vec::new() };
-    let _ = write!(t, "{}", exp.unsigned_abs());
-    out.extend_from_slice(&t.b);
-    out
-}
-
-fn fmt_float<S: Sink + ?Sized>(o: &mut Counter<S>, s: &Spec, x: f64) {
+fn fmt_float<S: Sink + ?Sized>(o: &mut Counter<S>, s: &Spec, arg: Arg) {
     let upper = s.conv.is_ascii_uppercase();
-    let neg = x.is_sign_negative();
-    let a = x.abs();
+    let (x, f) = match arg {
+        Arg::F(x, f) => (x, f),
+        Arg::D(d) => (d.split(), f64::F),
+        Arg::I(b) => (f64::from_bits(b).split(), f64::F),
+    };
+    let (neg, zero) = (x.neg, x.class == Class::Zero);
+    let mode = (super::math::fegetround() >> 10) as u8;
+    // Rust's own formatting is exact too, and quicker, but knows only doubles and one way to round.
+    let quick = match arg {
+        Arg::D(d) if mode == 0 => Some(d.abs()),
+        _ => None,
+    };
+    let fixed_form = |_: (), prec: usize| quick.map_or_else(|| flt::fixed(x, prec, mode), |d| fixed_form(d, prec));
+    let exp_form = |_: (), prec: usize| quick.map_or_else(|| flt::scientific(x, prec, mode), |d| exp_form(d, prec));
+    let a = ();
     let mut prefix: Vec<u8> = Vec::new();
     if neg {
         prefix.push(b'-');
@@ -606,8 +535,8 @@ fn fmt_float<S: Sink + ?Sized>(o: &mut Counter<S>, s: &Spec, x: f64) {
     } else if s.space {
         prefix.push(b' ');
     }
-    if !a.is_finite() {
-        let body: &[u8] = match (a.is_nan(), upper) {
+    if matches!(x.class, Class::Inf | Class::Nan) {
+        let body: &[u8] = match (x.class == Class::Nan, upper) {
             (true, false) => b"nan",
             (true, true) => b"NAN",
             (false, false) => b"inf",
@@ -639,7 +568,7 @@ fn fmt_float<S: Sink + ?Sized>(o: &mut Counter<S>, s: &Spec, x: f64) {
                 Some(0) => 1,
                 Some(p) => p,
             };
-            let (_, x_exp) = if a == 0.0 { (Vec::new(), 0) } else { exp_form(a, p - 1) };
+            let (_, x_exp) = if zero { (Vec::new(), 0) } else { exp_form(a, p - 1) };
             let mut b = if (x_exp as i64) < p as i64 && x_exp >= -4 {
                 fixed_form(a, (p as i64 - 1 - x_exp as i64) as usize)
             } else {
@@ -663,14 +592,15 @@ fn fmt_float<S: Sink + ?Sized>(o: &mut Counter<S>, s: &Spec, x: f64) {
             b
         }
         _ => {
-            let mut h = hex_form(a, s.prec, upper);
-            if s.alt && !h.contains(&b'.') {
-                let pp = h.iter().position(|&c| c == b'p' || c == b'P').unwrap_or(h.len());
-                h.insert(pp, b'.');
+            let (mut h, e) = flt::hexadecimal(x, f, s.prec, mode);
+            if s.alt && h.len() == 1 {
+                h.push(b'.');
             }
-            // the 0x goes into the prefix so zero padding comes after it
-            prefix.extend_from_slice(&h[..2]);
-            h[2..].to_vec()
+            // Zero padding comes after the 0x.
+            prefix.extend_from_slice(if upper { b"0X" } else { b"0x" });
+            let mut t = FmtBuf { b: h };
+            let _ = write!(t, "p{e:+}");
+            t.b
         }
     };
     let body = if upper { body.iter().map(|c| c.to_ascii_uppercase()).collect() } else { body };
@@ -688,10 +618,62 @@ fn strip_zeros(b: &mut Vec<u8>) {
     }
 }
 
-/// The formatter. Returns the number of bytes produced.
+/// What `format` returns when there is a character the locale does not have (errno EILSEQ).
+pub const BAD: usize = usize::MAX;
+fn bad() -> usize {
+    fl::errno::set(84);
+    BAD
+}
+
+/// A double under a specification of our own.
+pub fn print_double(out: &mut Vec<u8>, s: &Spec, x: f64) {
+    let mut sink = VecSink(core::mem::take(out));
+    fmt_float(&mut Counter { sink: &mut sink, n: 0, wide: false }, s, Arg::D(x));
+    *out = sink.0;
+}
+
+/// strfromd and its like.
+pub unsafe fn strfrom(buf: *mut c_char, n: size_t, fmt: *const c_char, x: Num, f: &'static Fmt) -> c_int {
+    let mut out = BufSink { buf, cap: n, len: 0 };
+    let mut o = Counter { sink: &mut out, n: 0, wide: false };
+    let t = fl::mem::cstr(fmt);
+    let (s, _, _, _, _) = parse_spec(t, 1);
+    fmt_float(&mut o, &s, Arg::F(x, f));
+    let r = o.n;
+    if n > 0 {
+        *buf.add(r.min(n - 1)) = 0;
+    }
+    r as c_int
+}
+
+/// Wide text up to its end or `max` units, as UTF-8. The units are bytes, or in wprintf
+/// characters. None: not a character.
+unsafe fn from_wide(mut w: *const u32, max: usize, wide: bool) -> Option<Vec<u8>> {
+    let (mut out, mut left) = (Vec::new(), max);
+    while left > 0 && *w != 0 {
+        let mut b = [0u8; 4];
+        if !super::wide::known(*w) {
+            return None;
+        }
+        let n = super::locale::utf8_encode(*w, &mut b);
+        let units = if wide { 1 } else { n };
+        if units > left {
+            break;
+        }
+        left -= units;
+        out.extend_from_slice(&b[..n]);
+        w = w.add(1);
+    }
+    Some(out)
+}
+
+/// The formatter. Returns the number of bytes produced, or BAD.
 pub unsafe fn format<S: Sink + ?Sized>(sink: &mut S, fmt: *const c_char, va: &mut Va) -> usize {
-    let fmt = fl::mem::cstr(fmt);
-    let mut o = Counter { sink, n: 0 };
+    format_in(sink, fl::mem::cstr(fmt), va, false)
+}
+/// With `wide`, widths, precisions and the result count characters, as wprintf's do.
+pub unsafe fn format_in<S: Sink + ?Sized>(sink: &mut S, fmt: &[u8], va: &mut Va, wide: bool) -> usize {
+    let mut o = Counter { sink, n: 0, wide };
     let pos = if has_positional(fmt) { Some(read_positional(fmt, va)) } else { None };
     let mut seq = 0usize; // next argument when not positional (into `pos` when positional)
     let mut i = 0;
@@ -744,6 +726,13 @@ pub unsafe fn format<S: Sink + ?Sized>(sink: &mut S, fmt: *const c_char, va: &mu
             };
             get_arg(va, &pos, &mut ix, ty)
         };
+        if let Some(h) = super::hooks::registered(conv) {
+            let info = super::hooks::Info::new(&s, wide).with(s.user);
+            match h.print(info, va, &mut |b| o.put(b)) {
+                Some(()) => continue,
+                None => return usize::MAX - 1,
+            }
+        }
         match conv {
             b'%' => o.put(b"%"),
             b'd' | b'i' | b'u' | b'o' | b'x' | b'X' | b'b' | b'B' => {
@@ -752,16 +741,22 @@ pub unsafe fn format<S: Sink + ?Sized>(sink: &mut S, fmt: *const c_char, va: &mu
             }
             b'f' | b'F' | b'e' | b'E' | b'g' | b'G' | b'a' | b'A' => {
                 let ty = conv_type(conv, s.len);
-                let v = as_dbl(take(ty, &mut seq));
+                let v = take(ty, &mut seq);
                 fmt_float(&mut o, &s, v);
             }
             b'c' | b'C' => {
                 let v = as_int(take(Ty::Int, &mut seq));
                 let mut b = [0u8; 4];
                 let n = if s.len == Len::L || conv == b'C' {
+                    if !super::wide::known(v as u32) {
+                        return bad();
+                    }
                     super::locale::utf8_encode(v as u32, &mut b)
                 } else {
                     b[0] = v as u8;
+                    if wide && b[0] >= 0x80 {
+                        return bad();
+                    }
                     1
                 };
                 emit_padded(&mut o, &s, b"", &b[..n], false);
@@ -769,23 +764,13 @@ pub unsafe fn format<S: Sink + ?Sized>(sink: &mut S, fmt: *const c_char, va: &mu
             b's' | b'S' => {
                 let p = as_int(take(Ty::Int, &mut seq)) as usize;
                 if s.len == Len::L || conv == b'S' {
-                    let mut out: Vec<u8> = Vec::new();
-                    if p == 0 {
-                        out.extend_from_slice(b"(null)");
+                    let max = s.prec.unwrap_or(usize::MAX);
+                    let out = if p == 0 {
+                        if max >= 6 { b"(null)".to_vec() } else { Vec::new() }
                     } else {
-                        let mut w = p as *const u32;
-                        while *w != 0 {
-                            let mut b = [0u8; 4];
-                            let n = super::locale::utf8_encode(*w, &mut b);
-                            if let Some(pr) = s.prec {
-                                if out.len() + n > pr {
-                                    break;
-                                }
-                            }
-                            out.extend_from_slice(&b[..n]);
-                            w = w.add(1);
-                        }
-                    }
+                        let Some(t) = from_wide(p as *const u32, max, wide) else { return bad() };
+                        t
+                    };
                     emit_padded(&mut o, &s, b"", &out, false);
                 } else {
                     let st: &[u8] = if p == 0 {
@@ -793,8 +778,14 @@ pub unsafe fn format<S: Sink + ?Sized>(sink: &mut S, fmt: *const c_char, va: &mu
                     } else {
                         let max = s.prec.unwrap_or(usize::MAX);
                         let mut n = 0;
-                        while n < max && *((p + n) as *const u8) != 0 {
-                            n += 1;
+                        let mut left = max;
+                        while left > 0 && *((p + n) as *const u8) != 0 {
+                            let step = if wide { super::wide::char_len((p + n) as *const u8) } else { 1 };
+                            if step == 0 {
+                                return bad();
+                            }
+                            n += step;
+                            left -= 1;
                         }
                         core::slice::from_raw_parts(p as *const u8, n)
                     };
@@ -840,8 +831,10 @@ pub unsafe fn format<S: Sink + ?Sized>(sink: &mut S, fmt: *const c_char, va: &mu
 
 // --- the functions --------------------------------------------------------------------------
 
-fn ret(n: usize) -> c_int {
-    if n > i32::MAX as usize {
+pub fn ret(n: usize) -> c_int {
+    if n >= BAD - 1 {
+        -1
+    } else if n > i32::MAX as usize {
         fl::errno::set(75 /* EOVERFLOW */);
         -1
     } else {
@@ -862,6 +855,9 @@ pub unsafe fn vfprintf_va(f: *mut FILE, fmt: *const c_char, va: &mut Va) -> c_in
 pub unsafe fn vsnprintf_va(buf: *mut c_char, cap: size_t, fmt: *const c_char, va: &mut Va) -> c_int {
     let mut s = BufSink { buf, cap, len: 0 };
     let n = format(&mut s, fmt, va);
+    if n >= BAD - 1 {
+        return -1;
+    }
     if cap > 0 {
         *buf.add(n.min(cap - 1)) = 0;
     }
@@ -871,6 +867,9 @@ pub unsafe fn vsnprintf_va(buf: *mut c_char, cap: size_t, fmt: *const c_char, va
 pub unsafe fn vasprintf_va(out: *mut *mut c_char, fmt: *const c_char, va: &mut Va) -> c_int {
     let mut s = VecSink(Vec::new());
     let n = format(&mut s, fmt, va);
+    if n >= BAD - 1 {
+        return -1;
+    }
     let p = umem::malloc(n + 1) as *mut u8;
     if p.is_null() {
         *out = ptr::null_mut();
@@ -885,6 +884,9 @@ pub unsafe fn vasprintf_va(out: *mut *mut c_char, fmt: *const c_char, va: &mut V
 pub unsafe fn vdprintf_va(fd: c_int, fmt: *const c_char, va: &mut Va) -> c_int {
     let mut s = VecSink(Vec::new());
     let n = format(&mut s, fmt, va);
+    if n >= BAD - 1 {
+        return -1;
+    }
     let mut done = 0;
     while done < n {
         let r = fl::sys::sc3(fl::sys::WRITE, fd as usize, s.0.as_ptr() as usize + done, n - done);

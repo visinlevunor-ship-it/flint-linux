@@ -374,9 +374,10 @@ pub unsafe extern "C" fn __nl_langinfo_l(item: c_int, l: *mut Locale) -> *mut c_
 /// glibc's mbstate_t: { int count; union { wint_t wch; char c[4]; } value; }. Here count is
 /// the number of bytes still expected and value the code point decoded so far.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct MbState {
-    count: i32,
-    value: u32,
+    pub count: i32,
+    pub value: u32,
 }
 
 static mut INTERNAL_STATE: [MbState; 6] = [
