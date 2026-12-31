@@ -110,11 +110,13 @@ impl Expand {
     /// A result that is not quoted splits into words at IFS.
     unsafe fn add_split(&mut self, s: &[u8]) -> Res<()> {
         let ifs = self.ifs.clone();
+        // Wildcards in a result mean nothing, unless the word has one of its own already.
+        let plain = !self.word.iter().any(|(c, q)| !q && matches!(c, b'*' | b'?' | b'['));
         let blank = |c: u8| ifs.contains(&c) && matches!(c, b' ' | b'\t' | b'\n');
         let mut i = 0;
         while i < s.len() {
             if !ifs.contains(&s[i]) {
-                self.word.push((s[i], false));
+                self.word.push((s[i], plain));
                 self.begun = true;
                 i += 1;
                 continue;
@@ -410,7 +412,7 @@ impl Expand {
                 if op == b'?' {
                     let m = [name, b": ", if w.is_empty() { b"parameter null or not set" } else { &w[..] }, b"\n"].concat();
                     sc3(1, 2, m.as_ptr() as usize, m.len());
-                    return Err(BADVAL);
+                    return Ok(());
                 }
                 if op == b'=' {
                     let mut k = name.to_vec();
@@ -741,8 +743,7 @@ unsafe fn money(b: *mut c_char, n: size_t, f: &[u8], va: &mut Va) -> isize {
             (true, true) => (b"(", b")"),
             (true, false) => (b"-", b""),
             // With a fixed width in front, positive numbers line up with negative ones.
-            (false, true) if whole.is_some() => (b" ", b" "),
-            (false, false) if whole.is_some() => (b" ", b""),
+            (false, _) if whole.is_some() => (b" ", b""),
             _ => (b"", b""),
         };
         t.extend_from_slice(open);
@@ -1002,19 +1003,18 @@ pub unsafe extern "C" fn getdate_r(s: *const c_char, out: *mut Tm) -> c_int {
     let Some(path) = env(b"DATEMSK").filter(|p| !p.is_empty()) else { return 1 };
     let mut p = path.to_vec();
     p.push(0);
-    let fd = sc3(2, p.as_ptr() as usize, 0o2000000, 0);
-    if fd < 0 {
-        return 2;
-    }
     let mut st = [0u64; 18];
-    let r = fl::sys::sc2(5, fd as usize, st.as_mut_ptr() as usize);
-    sc1(3, fd as usize);
-    if r < 0 {
+    if fl::sys::sc2(4, p.as_ptr() as usize, st.as_mut_ptr() as usize) < 0 {
         return 3;
     }
     if st[3] as u32 & 0o170000 != 0o100000 {
         return 4;
     }
+    let fd = sc3(2, p.as_ptr() as usize, 0o2000000, 0);
+    if fd < 0 {
+        return 2;
+    }
+    sc1(3, fd as usize);
     let mut date = fl::mem::cstr(s).trim_ascii().to_vec();
     date.push(0);
     const UNSET: c_int = c_int::MIN;

@@ -1003,3 +1003,20 @@ pub unsafe extern "C" fn strerrorname_np(e: c_int) -> *const c_char {
     LOCK.unlock();
     r
 }
+
+// --- spawning, the newer parts --------------------------------------------------------------------------
+
+type Args = *const *const i8;
+/// posix_spawn, but with a descriptor of the child instead of its number.
+#[no_mangle]
+pub unsafe extern "C" fn pidfd_spawn(fd: *mut c_int, path: *const i8, fa: *const fl::process::FileActions, a: *const fl::process::SpawnAttr, argv: Args, envp: Args) -> c_int {
+    fl::process::spawn(ptr::null_mut(), fd, path, fa, a, argv, envp, false)
+}
+#[no_mangle]
+pub unsafe extern "C" fn pidfd_spawnp(fd: *mut c_int, file: *const i8, fa: *const fl::process::FileActions, a: *const fl::process::SpawnAttr, argv: Args, envp: Args) -> c_int {
+    fl::process::spawn(ptr::null_mut(), fd, file, fa, a, argv, envp, true)
+}
+c! {
+    posix_spawn_file_actions_addclosefrom_np(fa: *mut fl::process::FileActions, fd: c_int) -> c_int = fl::process::add_closefrom(fa, fd);
+    posix_spawn_file_actions_addtcsetpgrp_np(fa: *mut fl::process::FileActions, fd: c_int) -> c_int = fl::process::add_tcsetpgrp(fa, fd);
+}

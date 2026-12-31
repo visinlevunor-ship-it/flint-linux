@@ -1041,6 +1041,8 @@ const CONTEXT_INDEP_ANCHORS: usize = 0x8;
 const CONTEXT_INDEP_OPS: usize = 0x10;
 const BACKSLASH_IN_LISTS: usize = 0x1;
 const BK_PLUS_QM: usize = 0x2;
+const CHAR_CLASSES: usize = 0x4;
+const CONTEXT_INVALID_OPS: usize = 0x20;
 const DOT_NEWLINE: usize = 0x40;
 const HAT_LISTS_NOT_NEWLINE: usize = 0x100;
 const INTERVALS: usize = 0x200;
@@ -1118,6 +1120,8 @@ fn extended(p: &[u8], x: usize) -> Vec<u8> {
                 o.push(b'|');
             }
             b'*' | b'+' | b'?' if was && !on(CONTEXT_INDEP_OPS) => literal(&mut o, k),
+            // Nothing to repeat: skipped
+            b'*' | b'+' | b'?' if was && !on(CONTEXT_INVALID_OPS) => fresh = true,
             b'^' => {
                 if was || on(CONTEXT_INDEP_ANCHORS) {
                     fresh = true;
@@ -1136,7 +1140,6 @@ fn extended(p: &[u8], x: usize) -> Vec<u8> {
             }
             b'.' if !on(DOT_NEWLINE) => o.extend(b"[^\n]"),
             b'[' => {
-                let start = i;
                 o.push(b'[');
                 let not = p.get(i) == Some(&b'^');
                 if not {
@@ -1144,8 +1147,14 @@ fn extended(p: &[u8], x: usize) -> Vec<u8> {
                     i += 1;
                 }
                 let first = i;
-                let mut slash = false;
+                // Without [:classes:], "[" is an ordinary character. It goes last, where no ":" follows it.
+                let mut open = false;
                 while i < p.len() && (p[i] != b']' || i == first) {
+                    if p[i] == b'[' && !on(CHAR_CLASSES) && i + 1 < p.len() && b":.=".contains(&p[i + 1]) {
+                        open = true;
+                        i += 1;
+                        continue;
+                    }
                     if p[i] == b'[' && i + 1 < p.len() && b":.=".contains(&p[i + 1]) {
                         let kind = p[i + 1];
                         if let Some(n) = p[i + 2..].windows(2).position(|w| w == [kind, b']']) {
@@ -1156,13 +1165,14 @@ fn extended(p: &[u8], x: usize) -> Vec<u8> {
                     }
                     if p[i] == b'\\' && on(BACKSLASH_IN_LISTS) && i + 1 < p.len() {
                         i += 1;
-                        slash |= p[i] == b'\\';
                     }
                     o.push(p[i]);
                     i += 1;
                 }
-                let _ = (start, slash);
                 if i < p.len() {
+                    if open {
+                        o.push(b'[');
+                    }
                     if not && on(HAT_LISTS_NOT_NEWLINE) {
                         o.push(b'\n');
                     }

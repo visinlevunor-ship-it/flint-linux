@@ -1,4 +1,9 @@
-# Time servers for timesync (SNTP), tried in order: one "server NAME" per line.
-# With no server lines, pool.ntp.org and time.cloudflare.com are used.
+# Time servers for timesync, tried in order.
+#   nts NAME      a server with NTS: it proves who it is, and nobody can change its answers
+#   server NAME   a plain one (SNTP), for networks where NTS is blocked; only used until a
+#                 secure one has answered. Remove these lines to never use them.
+nts time.cloudflare.com
+nts nts.netnod.se
+nts ptbtime1.ptb.de
 server pool.ntp.org
 server time.cloudflare.com

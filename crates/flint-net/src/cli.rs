@@ -14,6 +14,9 @@ const USAGE: &str = "usage: net                           show interfaces, addre
        net wifi scan                 list Wi-Fi networks in range
        net wifi connect NAME [PASSWORD]
                                      join a network and save it (asks for the password)
+       net wifi connect NAME --user USER [PASSWORD] [--pap]
+                                     join an enterprise network (school, office, eduroam);
+                                     --pap only if its instructions say PAP
        net wifi list                 saved networks
        net wifi forget NAME          remove a saved network";
 
@@ -22,8 +25,11 @@ pub fn net(args: Vec<String>) -> i32 {
     let r = match a.as_slice() {
         [] | ["status"] => status(),
         ["wifi", "scan"] => scan(),
-        ["wifi", "connect", name] => connect(name, None),
-        ["wifi", "connect", name, pass] => connect(name, Some(pass)),
+        ["wifi", "connect", name] => connect(name, None, None, false),
+        ["wifi", "connect", name, pass] => connect(name, Some(pass), None, false),
+        ["wifi", "connect", name, "--user", user, more @ ..] if more.len() <= 2 && more.iter().filter(|a| **a != "--pap").count() <= 1 => {
+            connect(name, more.iter().find(|a| **a != "--pap").copied(), Some(user), more.contains(&"--pap"))
+        }
         ["wifi", "list"] => list(),
         ["wifi", "forget", name] => forget(name),
         ["-h" | "--help" | "help"] => {
@@ -208,7 +214,30 @@ fn password_secret(pass: &str, ssid: &[u8], security: Security) -> io::Result<Se
     Ok(Secret::Password { psk: fits_wpa2.then(|| wpa_psk(pass.as_bytes(), ssid)), password: Some(pass.as_bytes().to_vec()) })
 }
 
-fn connect(name: &str, pass: Option<&str>) -> io::Result<()> {
+/// What to save for an enterprise network.
+fn login_secret(user: Option<&str>, pass: Option<&str>, pap: bool, name: &str) -> io::Result<Secret> {
+    let user = match user {
+        Some(u) => u.to_string(),
+        None => {
+            print!("User name for {name} (often name@school): ");
+            io::stdout().flush()?;
+            let mut l = String::new();
+            io::stdin().read_line(&mut l)?;
+            l.trim().to_string()
+        }
+    };
+    let password = match pass {
+        Some(p) => p.to_string(),
+        None => read_password("Password: ")?,
+    };
+    if user.is_empty() || password.is_empty() || user.len() > 250 || password.len() > 250 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "this network needs a user name and a password"));
+    }
+    println!("The first login decides which server is trusted with your password from now on.");
+    Ok(Secret::Login(crate::eap::Login { user, password, server: None, pap }))
+}
+
+fn connect(name: &str, pass: Option<&str>, user: Option<&str>, pap: bool) -> io::Result<()> {
     // SAFETY: plain query.
     if unsafe { libc::geteuid() } != 0 {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "joining a network needs root (try: su)"));
@@ -236,6 +265,21 @@ fn connect(name: &str, pass: Option<&str>) -> io::Result<()> {
                 (None, Some(s)) => s,
                 (None, None) => password_secret(&read_password(&format!("Password for {name}: "))?, &ssid, bss.security)?,
                 (Some(p), _) => password_secret(p, &ssid, bss.security)?,
+            }
+        }
+        Security::Enterprise => {
+            let saved = load_networks().into_iter().find(|s| s.ssid == ssid).map(|s| s.secret).filter(|s| s.fits(bss));
+            match saved {
+                Some(s) if pass.is_none() && user.is_none() => s,
+                // A new password for the same user: the server stays the trusted one.
+                Some(Secret::Login(old)) => {
+                    let mut s = login_secret(Some(user.unwrap_or(&old.user)), pass, pap || old.pap, name)?;
+                    if let Secret::Login(l) = &mut s {
+                        l.server = old.server;
+                    }
+                    s
+                }
+                _ => login_secret(user, pass, pap, name)?,
             }
         }
         other => return Err(io::Error::new(io::ErrorKind::Unsupported, format!("\"{name}\" uses {}", other.name()))),
@@ -293,7 +337,11 @@ fn list() -> io::Result<()> {
         println!("No saved networks. Add one with: net wifi connect NAME");
     }
     for n in l {
-        println!("{}  ({})", ssid_text(&n.ssid), if n.secret == Secret::Open { "open" } else { "password" });
+        println!("{}  ({})", ssid_text(&n.ssid), match &n.secret {
+            Secret::Open => "open".to_string(),
+            Secret::Password { .. } => "password".into(),
+            Secret::Login(l) => format!("user {}", l.user),
+        });
     }
     Ok(())
 }

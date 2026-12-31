@@ -1,13 +1,16 @@
-//! `timesync`: set the clock from the network (SNTP, RFC 4330), at boot and every few hours.
+//! `timesync`: set the clock from the network, at boot and every few hours.
 //!
-//! Servers come from `/etc/flint/time` (`server NAME` lines), or the defaults below. A
-//! reply is used only when it answers our own request (its origin timestamp is the one we
+//! Servers come from `/etc/flint/time`, or the defaults below: `nts NAME` for servers that
+//! prove who they are (Network Time Security, see [`crate::nts`]), `server NAME` for plain SNTP
+//! (RFC 4330). The secure ones are asked first. Plain ones are for networks that block NTS, and
+//! are not used any more once a secure one has answered. With only `nts` lines, they never are.
+//!
+//! A plain reply is used only when it answers our own request (its origin timestamp is the one we
 //! sent), comes from a synchronised server (stratum 1 to 15, no alarm), and gives a time
 //! that is not before [`FLOOR`] nor after [`CEILING`].
 //!
-//! Plain SNTP is not authenticated (NTS would be): someone on the network path can shift
-//! the clock within those bounds. TLS certificate checks still use the clock, and are never
-//! relaxed because of it.
+//! Plain SNTP is not authenticated: someone on the network path can shift the clock within those
+//! bounds. The checks of certificates still use the clock, and are never relaxed because of it.
 
 use std::fs;
 use std::io;
@@ -15,6 +18,7 @@ use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const CONFIG: &str = "/etc/flint/time";
+const DEFAULT_SECURE: &[&str] = &["time.cloudflare.com", "nts.netnod.se", "ptbtime1.ptb.de"];
 const DEFAULT_SERVERS: &[&str] = &["pool.ntp.org", "time.cloudflare.com"];
 /// Seconds between 1900 (NTP's epoch) and 1970.
 const NTP_UNIX: u64 = 2_208_988_800;
@@ -82,22 +86,26 @@ pub fn plausible(now: f64, off: f64) -> bool {
     t >= FLOOR as f64 && t <= CEILING as f64
 }
 
-pub fn servers(config: &str) -> Vec<String> {
-    let v: Vec<String> = config
-        .lines()
-        .map(|l| l.split('#').next().unwrap_or("").trim())
-        .filter_map(|l| l.strip_prefix("server").filter(|r| r.starts_with(char::is_whitespace)))
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if v.is_empty() {
-        DEFAULT_SERVERS.iter().map(|s| s.to_string()).collect()
-    } else {
-        v
+/// Whom to ask: the servers with NTS, and those without.
+pub fn servers(config: &str) -> (Vec<String>, Vec<String>) {
+    let all = |word: &str| -> Vec<String> {
+        config
+            .lines()
+            .map(|l| l.split('#').next().unwrap_or("").trim())
+            .filter_map(|l| l.strip_prefix(word).filter(|r| r.starts_with(char::is_whitespace)))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+    let (secure, plain) = (all("nts"), all("server"));
+    if secure.is_empty() && plain.is_empty() {
+        let own = |l: &[&str]| l.iter().map(|s| s.to_string()).collect();
+        return (own(DEFAULT_SECURE), own(DEFAULT_SERVERS));
     }
+    (secure, plain)
 }
 
-fn now() -> Duration {
+pub fn now() -> Duration {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
 }
 
@@ -137,7 +145,34 @@ fn step(off: f64) -> io::Result<()> {
     }
 }
 
-/// One round over the servers. Ok(offset applied) or the last error.
+/// Believe an offset: set the clock if it is far enough off.
+fn apply(off: f64, who: &str, verbose: bool) -> Result<(), String> {
+    if off.abs() >= STEP_MIN {
+        step(off).map_err(|e| format!("cannot set the clock: {e}"))?;
+    }
+    if verbose {
+        eprintln!("timesync: {who}: clock {} by {off:+.3} s", if off.abs() >= STEP_MIN { "set" } else { "already right, off" });
+    }
+    Ok(())
+}
+
+/// One round over the servers with NTS.
+pub fn sync_secure(servers: &[String], verbose: bool) -> Result<f64, String> {
+    let mut last = "no servers".to_string();
+    for name in servers {
+        match crate::nts::ask(name) {
+            Ok(off) if plausible(now().as_secs_f64(), off) => {
+                apply(off, &format!("{name} (secure)"), verbose)?;
+                return Ok(off);
+            }
+            Ok(off) => last = format!("{name}: implausible time (offset {off:+.0} s)"),
+            Err(e) => last = format!("{name}: {e}"),
+        }
+    }
+    Err(last)
+}
+
+/// One round over the plain servers. Ok(offset applied) or the last error.
 pub fn sync_once(servers: &[String], verbose: bool) -> Result<f64, String> {
     let mut last = "no servers".to_string();
     for name in servers {
@@ -151,12 +186,7 @@ pub fn sync_once(servers: &[String], verbose: bool) -> Result<f64, String> {
         for ip in addrs.into_iter().take(3) {
             match ask(SocketAddr::new(ip, 123)) {
                 Ok(off) if plausible(now().as_secs_f64(), off) => {
-                    if off.abs() >= STEP_MIN {
-                        step(off).map_err(|e| format!("cannot set the clock: {e}"))?;
-                    }
-                    if verbose {
-                        eprintln!("timesync: {name} ({ip}): clock {} by {off:+.3} s", if off.abs() >= STEP_MIN { "set" } else { "already right, off" });
-                    }
+                    apply(off, &format!("{name} ({ip})"), verbose)?;
                     return Ok(off);
                 }
                 Ok(off) => last = format!("{name} ({ip}): implausible time (offset {off:+.0} s)"),
@@ -167,6 +197,11 @@ pub fn sync_once(servers: &[String], verbose: bool) -> Result<f64, String> {
     Err(last)
 }
 
+/// Is there a network at all? (Before that, it is no news that nobody answers.)
+fn online() -> bool {
+    UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect("192.0.2.1:9")).is_ok() || UdpSocket::bind("[::]:0").and_then(|s| s.connect("[2001:db8::1]:9")).is_ok()
+}
+
 /// `timesync [-1]`: keep the clock right (a service); `-1` syncs once and exits.
 pub fn timesync(args: Vec<String>) -> i32 {
     let once = args.iter().skip(1).any(|a| a == "-1" || a == "--once");
@@ -175,10 +210,24 @@ pub fn timesync(args: Vec<String>) -> i32 {
         eprintln!("timesync: setting the clock needs root");
         return 1;
     }
-    let list = servers(&fs::read_to_string(CONFIG).unwrap_or_default());
+    let (secure, plain) = servers(&fs::read_to_string(CONFIG).unwrap_or_default());
     let mut wait = Duration::from_secs(2);
+    let mut proven = false;
     loop {
-        match sync_once(&list, true) {
+        let r = match sync_secure(&secure, true) {
+            Err(e) if plain.is_empty() || proven => Err(e),
+            Err(e) => {
+                if !secure.is_empty() && online() {
+                    eprintln!("timesync: no secure time ({e}); asking without");
+                }
+                sync_once(&plain, true)
+            }
+            r => {
+                proven = true;
+                r
+            }
+        };
+        match r {
             Ok(_) if once => return 0,
             Ok(_) => {
                 wait = Duration::from_secs(2);
@@ -253,7 +302,10 @@ mod tests {
 
     #[test]
     fn server_list() {
-        assert_eq!(servers(""), vec!["pool.ntp.org", "time.cloudflare.com"]);
-        assert_eq!(servers("# mine\nserver ntp.example.org  # lan\nservers x\n"), vec!["ntp.example.org"]);
+        let (secure, plain) = servers("");
+        assert_eq!((secure.len(), plain.len()), (3, 2));
+        let own = |s: &str| vec![s.to_string()];
+        assert_eq!(servers("# mine\nserver ntp.example.org  # lan\nservers x\n"), (vec![], own("ntp.example.org")));
+        assert_eq!(servers("nts time.example.org\n"), (own("time.example.org"), vec![]), "secure or nothing");
     }
 }

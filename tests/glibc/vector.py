@@ -9,7 +9,7 @@ print('''#include <immintrin.h>
 calls = []
 for isa, target, bits, reg in (("b", "sse4.2", 128, "__m128"), ("c", "avx", 256, "__m256"), ("d", "avx2", 256, "__m256"), ("e", "avx512f", 512, "__m512")):
     body = []
-    for f, t, size, vt, fmt in (("", "double", 64, reg + "d", '" %.12g"'), ("f", "float", 32, reg, '" %.5g"')):
+    for f, t, size, vt, fmt in (("", "double", 64, reg + "d", '" %.12g"'), ("f", "float", 32, reg, '" %.4g"')):
         n = bits // size
         body.append(f"{t} a{f}[{n}], b{f}[{n}]; {vt} x{f}, y{f}, r{f};")
         for lo in (0.11, 1.3):

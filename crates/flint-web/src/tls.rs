@@ -1,9 +1,9 @@
 //! A TLS 1.3 client (RFC 8446): X25519 key exchange, TLS_AES_128_GCM_SHA256.
 //!
 //! Handshake integrity is checked (the server's Finished message), so the connection is
-//! private against anyone who only listens. The server's certificate is not checked, so it
-//! does not prove who the server is: see the crate documentation for why pkg can live with
-//! that (everything it accepts is signed).
+//! private against anyone who only listens. `connect` does not check the server's certificate, so
+//! that does not prove who the server is: see the crate documentation for why pkg can live with
+//! it (everything it accepts is signed). `connect_checked` does check it.
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
@@ -11,6 +11,7 @@ use std::net::TcpStream;
 use flint_crypto::curve25519::{x25519, x25519_public};
 use flint_crypto::gcm::Gcm;
 use flint_crypto::hkdf::{expand_label, extract};
+use flint_crypto::x509::{verify_chain, Certificate};
 use flint_crypto::{ct_eq, hmac_sha256, random, sha256};
 
 const HANDSHAKE: u8 = 22;
@@ -62,6 +63,9 @@ pub struct TlsStream {
     plain: Vec<u8>,
     plain_pos: usize,
     closed: bool,
+    exporter: Vec<u8>,
+    alpn: Vec<u8>,
+    valid: (u64, u64),
 }
 
 fn ext(out: &mut Vec<u8>, ty: u16, body: &[u8]) {
@@ -70,7 +74,7 @@ fn ext(out: &mut Vec<u8>, ty: u16, body: &[u8]) {
     out.extend_from_slice(body);
 }
 
-fn client_hello(host: &str, random_bytes: &[u8; 32], session: &[u8; 32], pubkey: &[u8; 32]) -> Vec<u8> {
+fn client_hello(host: &str, alpn: &str, random_bytes: &[u8; 32], session: &[u8; 32], pubkey: &[u8; 32]) -> Vec<u8> {
     let mut exts = Vec::new();
     // server_name
     let mut sn = Vec::new();
@@ -82,9 +86,8 @@ fn client_hello(host: &str, random_bytes: &[u8; 32], session: &[u8; 32], pubkey:
         ext(&mut exts, 0, &sn);
     }
     ext(&mut exts, 10, &[0, 2, 0x00, 0x1d]); // supported_groups: x25519
-    // signature_algorithms: what we would accept (the certificate is not checked, but
-    // servers refuse a ClientHello without this list)
-    let algs: [u16; 9] = [0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601, 0x0807];
+    // signature_algorithms
+    let algs: [u16; 8] = [0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601];
     let mut sa = ((algs.len() * 2) as u16).to_be_bytes().to_vec();
     for a in algs {
         sa.extend_from_slice(&a.to_be_bytes());
@@ -98,7 +101,8 @@ fn client_hello(host: &str, random_bytes: &[u8; 32], session: &[u8; 32], pubkey:
     ext(&mut exts, 51, &ks);
     ext(&mut exts, 43, &[2, 0x03, 0x04]); // supported_versions: TLS 1.3
     ext(&mut exts, 45, &[1, 1]); // psk_key_exchange_modes: psk_dhe_ke (some servers want it)
-    ext(&mut exts, 16, &[0, 9, 8, b'h', b't', b't', b'p', b'/', b'1', b'.', b'1']); // ALPN http/1.1
+    let n = alpn.len() as u8;
+    ext(&mut exts, 16, &[&[0, n + 1, n][..], alpn.as_bytes()].concat()); // ALPN
 
     let mut body = Vec::new();
     body.extend_from_slice(&[0x03, 0x03]);
@@ -197,7 +201,33 @@ fn take_messages(buf: &mut Vec<u8>) -> Vec<(u8, Vec<u8>)> {
 }
 
 impl TlsStream {
-    pub fn connect(mut tcp: TcpStream, host: &str) -> io::Result<TlsStream> {
+    pub fn connect(tcp: TcpStream, host: &str) -> io::Result<TlsStream> {
+        TlsStream::start(tcp, host, "http/1.1", None)
+    }
+
+    /// Connect, and make sure that the server is `host`: its certificate has to lead to one of
+    /// `roots`. Whether that is still valid is up to the caller: see `valid`.
+    pub fn connect_checked(tcp: TcpStream, host: &str, alpn: &str, roots: &[Certificate]) -> io::Result<TlsStream> {
+        TlsStream::start(tcp, host, alpn, Some(roots))
+    }
+
+    /// From when to when the server's certificates are valid, in seconds since 1970 (only after
+    /// `connect_checked`).
+    pub fn valid(&self) -> (u64, u64) {
+        self.valid
+    }
+
+    /// The protocol that the server picked, if it said so.
+    pub fn alpn(&self) -> &[u8] {
+        &self.alpn
+    }
+
+    /// Keys for something else, bound to this connection (RFC 8446, 7.5).
+    pub fn export(&self, label: &str, context: &[u8], len: usize) -> Vec<u8> {
+        expand_label(&expand_label(&self.exporter, label, &hash(&[]), 32), "exporter", &hash(context), len)
+    }
+
+    fn start(mut tcp: TcpStream, host: &str, alpn: &str, roots: Option<&[Certificate]>) -> io::Result<TlsStream> {
         let mut secret = [0u8; 32];
         let mut rnd = [0u8; 32];
         let mut session = [0u8; 32];
@@ -206,7 +236,7 @@ impl TlsStream {
         random(&mut session)?;
         let public = x25519_public(&secret);
 
-        let ch = client_hello(host, &rnd, &session, &public);
+        let ch = client_hello(host, alpn, &rnd, &session, &public);
         let mut rec = vec![HANDSHAKE, 0x03, 0x01];
         rec.extend_from_slice(&(ch.len() as u16).to_be_bytes());
         rec.extend_from_slice(&ch);
@@ -281,6 +311,9 @@ impl TlsStream {
 
         // EncryptedExtensions, Certificate, CertificateVerify, Finished (encrypted).
         let mut got_finished = false;
+        let mut picked = Vec::new();
+        let mut chain: Vec<Vec<u8>> = Vec::new();
+        let mut valid = None;
         while !got_finished {
             let (ty, body) = read_record(&mut tcp)?;
             match ty {
@@ -298,7 +331,51 @@ impl TlsStream {
                 _ => return Err(err("unexpected record in the handshake")),
             }
             for (mt, msg) in take_messages(&mut hs_buf) {
+                let short = || err("a handshake message is too short");
+                match mt {
+                    // EncryptedExtensions: which protocol
+                    8 => {
+                        let mut e = msg.get(6..).unwrap_or(&[]);
+                        while e.len() >= 4 {
+                            let len = usize::from(e[2]) << 8 | usize::from(e[3]);
+                            let body = e.get(4..4 + len).ok_or_else(short)?;
+                            if e[..2] == [0, 16] {
+                                picked = body.get(3..).unwrap_or(&[]).to_vec();
+                            }
+                            e = &e[4 + len..];
+                        }
+                    }
+                    // Certificate: nothing, then each certificate and its extensions
+                    11 if roots.is_some() => {
+                        let mut c = msg.get(5 + usize::from(*msg.get(4).ok_or_else(short)?) + 3..).ok_or_else(short)?;
+                        while c.len() >= 3 {
+                            let len = usize::from(c[0]) << 16 | usize::from(c[1]) << 8 | usize::from(c[2]);
+                            chain.push(c.get(3..3 + len).ok_or_else(short)?.to_vec());
+                            let e = c.get(3 + len..5 + len).ok_or_else(short)?;
+                            c = c.get(5 + len + (usize::from(e[0]) << 8 | usize::from(e[1]))..).ok_or_else(short)?;
+                        }
+                    }
+                    // CertificateVerify: the server owns the first of them
+                    15 => {
+                        if let Some(roots) = roots {
+                            let b = &msg[4..];
+                            let scheme = u16::from_be_bytes(b.get(..2).ok_or_else(short)?.try_into().unwrap());
+                            let signed = [&[0x20; 64][..], b"TLS 1.3, server CertificateVerify\0", &hash(&transcript)].concat();
+                            let key = chain.first().and_then(|c| Certificate::parse(c)).map(|c| c.key);
+                            // Plain PKCS #1 signatures are not allowed here.
+                            let ok = !matches!(scheme, 0x0401 | 0x0501 | 0x0601) && key.is_some_and(|k| k.verify_tls(scheme, &signed, b.get(4..).unwrap_or(&[])));
+                            if !ok {
+                                return Err(err("the server does not own the certificate it showed"));
+                            }
+                            valid = Some(verify_chain(&chain, host, roots).map_err(err)?);
+                        }
+                    }
+                    _ => {}
+                }
                 if mt == 20 {
+                    if roots.is_some() && valid.is_none() {
+                        return Err(err("the server showed no certificate"));
+                    }
                     let finished_key = expand_label(&s_hs, "finished", &[], 32);
                     let expect = hmac_sha256(&finished_key, &hash(&transcript));
                     if !ct_eq(&msg[4..], &expect) {
@@ -316,6 +393,7 @@ impl TlsStream {
         let th = hash(&transcript);
         let derived = expand_label(&hs, "derived", &hash(&[]), 32);
         let master = extract(&derived, &[0; 32]);
+        let exporter = expand_label(&master, "exp master", &th, 32);
         let c_ap = expand_label(&master, "c ap traffic", &th, 32);
         let s_ap = expand_label(&master, "s ap traffic", &th, 32);
         let finished_key = expand_label(&c_hs, "finished", &[], 32);
@@ -325,7 +403,7 @@ impl TlsStream {
         let mut out = vec![CCS, 0x03, 0x03, 0x00, 0x01, 0x01];
         out.extend(seal_record(&mut c_keys, HANDSHAKE, &fin));
         tcp.write_all(&out)?;
-        Ok(TlsStream { tcp, read_keys: Keys::new(&s_ap), write_keys: Keys::new(&c_ap), server_secret: s_ap, plain: Vec::new(), plain_pos: 0, closed: false })
+        Ok(TlsStream { tcp, read_keys: Keys::new(&s_ap), write_keys: Keys::new(&c_ap), server_secret: s_ap, plain: Vec::new(), plain_pos: 0, closed: false, exporter, alpn: picked, valid: valid.unwrap_or_default() })
     }
 
     /// Read the next record's application data into the buffer. False at the end.

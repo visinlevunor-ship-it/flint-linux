@@ -95,9 +95,12 @@ carries the normal boot menu as `\FLINT\INSTALL.CFG`, and `flint-install` uses i
   `reboot` and `suspend` without being root.
 - **`loginctl suspend|reboot|poweroff`** does the same through powerd, for desktop programs
   written for systemd-logind. There is no hibernate.
-- **`timesync`** (a service) sets the clock with SNTP at boot and every 6 hours. A reply counts
-  only if it answers our request (origin timestamp), comes from a synchronised server
-  (stratum 1 to 15), and gives a time between 2026-12-01 and 2100. It is not authenticated.
+- **`timesync`** (a service) sets the clock at boot and every 6 hours, with NTS (Network Time Security):
+  the server proves who it is with a certificate, which has to lead to one of ten well-known
+  authorities, and signs every answer. If the network blocks that, it falls back to plain SNTP
+  until a secure server has answered once. With only `nts` lines in `/etc/flint/time` there is no
+  fallback. A reply counts only if it answers our request (origin timestamp), comes from a
+  synchronised server (stratum 1 to 15), and gives a time between 2026-12-01 and 2100.
 - **`devd`** mounts partitions of removable disks at `/media/LABEL`, with `nosuid,nodev,noexec`,
   owned by uid 1000. It never touches the boot disk. Labels are reduced to safe names, so a
   label can't point outside `/media`. When the device goes away it is unmounted lazily.
@@ -117,15 +120,19 @@ All of the networking code is Flint's own:
 - netlink, and a DHCP client on a packet socket
 - a DNS resolver
 - nl80211 for Wi-Fi
-- the WPA2 4-way and group-key handshakes, with SHA-1, PBKDF2 and AES key unwrap
+- the WPA2 and WPA3 handshakes, and the enterprise login (EAP) with its own TLS 1.2 client
 
 The kernel, or the Wi-Fi card, encrypts the frames. Wired links get a lower route metric than
 Wi-Fi, so a cable wins when both are up. Saved Wi-Fi networks live in `\FLINT\NETWORKS` on the
 boot partition.
 
-Wi-Fi support: open networks, WPA2-Personal, and WPA2/WPA3 mixed networks (joined with WPA2).
-Not supported: WPA3-only, WEP, WPA1, enterprise (802.1X), and WPA2 networks that require
-management frame protection.
+Wi-Fi support: open networks, WPA2-Personal, WPA3-Personal, and enterprise networks (802.1X, as
+in schools and offices) with a user name and password: PEAP with MS-CHAPv2, and TTLS with
+MS-CHAPv2 or PAP. The login goes through TLS 1.2. The certificate of the login server is
+remembered from the first login, and a different one is refused later, so somebody else's access
+point with the same name cannot collect passwords.
+Not supported: WEP, WPA1, enterprise networks with 192-bit keys, and logins with a personal
+certificate (EAP-TLS).
 
 `fetch` and `pkg` use Flint's own TLS 1.3 client, with AES-128-GCM and X25519. When the CPU
 has AES-NI and PCLMULQDQ, encryption runs at about 600 MB/s per core; in software it is about

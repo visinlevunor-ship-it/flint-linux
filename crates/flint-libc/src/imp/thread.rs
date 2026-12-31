@@ -531,5 +531,7 @@ pub fn after_fork() {
     unsafe {
         let t = tls::current();
         (*t).tid.store(sys::sc0(sys::GETTID) as i32, Ordering::Relaxed);
+        // The parent's robust mutexes stay the parent's.
+        (*t).robust_on = false;
     }
 }

@@ -81,25 +81,42 @@ fn valid_ts(ts: *const Timespec) -> bool {
 
 #[repr(C)]
 pub struct Mutex {
-    lock: AtomicU32, // 0 free, 1 locked, 2 locked with waiters
+    /// 0 free, 1 locked, 2 locked with waiters. For robust and priority inheriting mutexes what
+    /// the kernel wants: the owner's thread id, and the flags below.
+    lock: AtomicU32,
     count: u32,
     owner: AtomicI32,
     nusers: u32,
     kind: c_int, // glibc: offset 16
-    spins: i16,
+    ceiling: i16,
     elision: i16,
-    _list: [usize; 2],
+    /// The robust mutexes a thread holds, linked both ways
+    prev: usize,
+    next: usize,
 }
+const WAITERS: u32 = 0x8000_0000;
+const OWNER_DIED: u32 = 0x4000_0000;
+const TID: u32 = 0x3fff_ffff;
+/// Instead of an owner: he died, and nobody has said yet that the data is fine again; or
+/// somebody let go of it without saying so.
+const INCONSISTENT: i32 = i32::MAX;
+const LOST: i32 = i32::MAX - 1;
 
-const MUTEX_NORMAL: c_int = 0;
 const MUTEX_RECURSIVE: c_int = 1;
 const MUTEX_ERRORCHECK: c_int = 2;
 const KIND_MASK: c_int = 3;
+const KIND_ROBUST: c_int = 16;
+const KIND_INHERIT: c_int = 32;
+const KIND_PROTECT: c_int = 64;
 const KIND_PSHARED: c_int = 128;
+const KIND_SPECIAL: c_int = KIND_ROBUST | KIND_INHERIT | KIND_PROTECT;
+const EOWNERDEAD: c_int = 130;
+const ENOTRECOVERABLE: c_int = 131;
+const ENOTSUP: c_int = 95;
 
 #[repr(C)]
 pub struct MutexAttr {
-    v: c_int, // kind | pshared(128) | robust(16) | protocol<<12
+    v: c_int, // the kind bits, and the priority ceiling << 12
 }
 
 #[no_mangle]
@@ -124,10 +141,16 @@ pub unsafe extern "C" fn pthread_mutexattr_gettype(a: *const MutexAttr, t: *mut 
     *t = (*a).v & KIND_MASK;
     0
 }
+unsafe fn set_bit(a: *mut MutexAttr, bit: c_int, on: c_int) -> c_int {
+    if !(0..=1).contains(&on) {
+        return EINVAL;
+    }
+    (*a).v = if on != 0 { (*a).v | bit } else { (*a).v & !bit };
+    0
+}
 #[no_mangle]
 pub unsafe extern "C" fn pthread_mutexattr_setpshared(a: *mut MutexAttr, p: c_int) -> c_int {
-    (*a).v = if p != 0 { (*a).v | KIND_PSHARED } else { (*a).v & !KIND_PSHARED };
-    0
+    set_bit(a, KIND_PSHARED, p)
 }
 #[no_mangle]
 pub unsafe extern "C" fn pthread_mutexattr_getpshared(a: *const MutexAttr, p: *mut c_int) -> c_int {
@@ -136,16 +159,41 @@ pub unsafe extern "C" fn pthread_mutexattr_getpshared(a: *const MutexAttr, p: *m
 }
 #[no_mangle]
 pub unsafe extern "C" fn pthread_mutexattr_setrobust(a: *mut MutexAttr, r: c_int) -> c_int {
-    (*a).v = if r != 0 { (*a).v | 16 } else { (*a).v & !16 };
+    set_bit(a, KIND_ROBUST, r)
+}
+/// 0 nothing, 1 whoever holds it inherits the priority of those who wait, 2 whoever holds it runs
+/// at the mutex's own priority.
+#[no_mangle]
+pub unsafe extern "C" fn pthread_mutexattr_setprotocol(a: *mut MutexAttr, p: c_int) -> c_int {
+    if !(0..=2).contains(&p) {
+        return EINVAL;
+    }
+    (*a).v = (*a).v & !(KIND_INHERIT | KIND_PROTECT) | [0, KIND_INHERIT, KIND_PROTECT][p as usize];
     0
 }
 #[no_mangle]
-pub unsafe extern "C" fn pthread_mutexattr_setprotocol(_a: *mut MutexAttr, _p: c_int) -> c_int {
+pub unsafe extern "C" fn pthread_mutexattr_getprotocol(a: *const MutexAttr, p: *mut c_int) -> c_int {
+    *p = if (*a).v & KIND_INHERIT != 0 { 1 } else { c_int::from((*a).v & KIND_PROTECT != 0) * 2 };
+    0
+}
+unsafe fn fifo_range() -> (c_int, c_int) {
+    (fl::sys::sc1(147, 1) as c_int, fl::sys::sc1(146, 1) as c_int)
+}
+#[no_mangle]
+pub unsafe extern "C" fn pthread_mutexattr_setprioceiling(a: *mut MutexAttr, c: c_int) -> c_int {
+    let (low, high) = fifo_range();
+    if !(low..=high).contains(&c) {
+        return EINVAL;
+    }
+    (*a).v = (*a).v & 0xfff | c << 12;
     0
 }
 #[no_mangle]
-pub unsafe extern "C" fn pthread_mutexattr_getprotocol(_a: *const MutexAttr, p: *mut c_int) -> c_int {
-    *p = 0;
+pub unsafe extern "C" fn pthread_mutexattr_getprioceiling(a: *const MutexAttr, c: *mut c_int) -> c_int {
+    *c = match (*a).v >> 12 {
+        0 => fifo_range().0,
+        n => n,
+    };
     0
 }
 
@@ -153,93 +201,370 @@ pub unsafe extern "C" fn pthread_mutexattr_getprotocol(_a: *const MutexAttr, p: 
 pub unsafe extern "C" fn pthread_mutex_init(m: *mut Mutex, a: *const MutexAttr) -> c_int {
     ptr::write_bytes(m as *mut u8, 0, 40);
     if !a.is_null() {
-        (*m).kind = (*a).v & (KIND_MASK | KIND_PSHARED);
+        let kind = (*a).v & 0xff;
+        if kind & KIND_ROBUST != 0 && kind & KIND_PROTECT != 0 {
+            return ENOTSUP;
+        }
+        (*m).kind = kind;
+        if kind & KIND_PROTECT != 0 {
+            (*m).ceiling = ((*a).v >> 12).max(fifo_range().0) as i16;
+        }
     }
     0
 }
 #[no_mangle]
-pub unsafe extern "C" fn pthread_mutex_destroy(_m: *mut Mutex) -> c_int {
+pub unsafe extern "C" fn pthread_mutex_destroy(m: *mut Mutex) -> c_int {
+    if (*m).kind & KIND_ROBUST == 0 && (*m).owner.load(Ordering::Relaxed) != 0 { EBUSY } else { 0 }
+}
+
+/// How long to wait for a mutex
+#[derive(Clone, Copy)]
+enum Wait {
+    No,
+    Until(*const Timespec, c_int),
+}
+use Wait::{No, Until};
+const FOREVER: Wait = Until(ptr::null(), 0);
+
+/// If this thread has the mutex already: what locking it again does. None if it does not have it.
+unsafe fn again(m: *mut Mutex, mine: bool, wait: Wait) -> Option<c_int> {
+    if !mine {
+        return None;
+    }
+    match (*m).kind & KIND_MASK {
+        MUTEX_RECURSIVE if (*m).count == u32::MAX => Some(EAGAIN),
+        MUTEX_RECURSIVE => {
+            (*m).count += 1;
+            Some(0)
+        }
+        MUTEX_ERRORCHECK if !matches!(wait, No) => Some(EDEADLK),
+        _ => None,
+    }
+}
+unsafe fn take(m: *mut Mutex, wait: Wait) -> c_int {
+    if (*m).kind & KIND_SPECIAL != 0 {
+        return take_special(m, wait);
+    }
+    let me = tid();
+    if (*m).kind & KIND_MASK != 0 {
+        if let Some(r) = again(m, (*m).owner.load(Ordering::Relaxed) == me, wait) {
+            return r;
+        }
+    }
+    let r = take_plain(m, wait);
+    if r == 0 {
+        (*m).owner.store(me, Ordering::Relaxed);
+        (*m).count = 1;
+    }
+    r
+}
+unsafe fn take_plain(m: *mut Mutex, wait: Wait) -> c_int {
+    let free = || (*m).lock.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok();
+    if free() {
+        return 0;
+    }
+    let Until(abs, clock) = wait else { return EBUSY };
+    for _ in 0..100 {
+        if (*m).lock.load(Ordering::Relaxed) == 0 && free() {
+            return 0;
+        }
+        core::hint::spin_loop();
+    }
+    let shared = (*m).kind & KIND_PSHARED != 0;
+    while (*m).lock.swap(2, Ordering::Acquire) != 0 {
+        if !valid_ts(abs) {
+            return EINVAL;
+        }
+        if futex_wait(&(*m).lock, 2, abs, clock, shared) == ETIMEDOUT {
+            return ETIMEDOUT;
+        }
+    }
     0
 }
 
-unsafe fn mutex_lock(m: *mut Mutex, abs: *const Timespec, clock: c_int) -> c_int {
-    let kind = (*m).kind & KIND_MASK;
-    let me = tid();
-    if kind != MUTEX_NORMAL && (*m).owner.load(Ordering::Relaxed) == me {
-        if kind == MUTEX_RECURSIVE {
-            if (*m).count == u32::MAX {
-                return EAGAIN;
-            }
-            (*m).count += 1;
-            return 0;
+// The list of robust mutexes, as the kernel reads it when a thread dies: `next` of the last one is
+// the head again, and the lowest bit says that the mutex is priority inheriting.
+
+/// Tell the kernel (once) and say which mutex this is about.
+unsafe fn pending(m: *mut Mutex) {
+    let t = fl::tls::current();
+    if !(*t).robust_on {
+        let head = ptr::addr_of_mut!((*t).robust);
+        *head = [head as usize, (-(core::mem::offset_of!(Mutex, next) as isize)) as usize, 0];
+        fl::sys::sc2(273, head as usize, 24);
+        (*t).robust_on = true;
+    }
+    let pi = usize::from((*m).kind & KIND_INHERIT != 0);
+    ptr::write_volatile(&mut (*t).robust[2], ptr::addr_of!((*m).next) as usize | pi);
+}
+unsafe fn settled() {
+    ptr::write_volatile(&mut (*fl::tls::current()).robust[2], 0);
+}
+/// `next` is what the kernel follows; `prev` is only for us: the address of the word before.
+unsafe fn enlist(m: *mut Mutex) {
+    let head = ptr::addr_of_mut!((*fl::tls::current()).robust[0]);
+    let first = *head;
+    let pi = usize::from((*m).kind & KIND_INHERIT != 0);
+    (*m).next = first;
+    (*m).prev = head as usize;
+    if first & !1 != head as usize {
+        *((first & !1) as *mut usize).sub(1) = ptr::addr_of!((*m).next) as usize;
+    }
+    core::sync::atomic::compiler_fence(Ordering::SeqCst);
+    ptr::write_volatile(head, ptr::addr_of!((*m).next) as usize | pi);
+}
+unsafe fn delist(m: *mut Mutex) {
+    let head = ptr::addr_of!((*fl::tls::current()).robust[0]) as usize;
+    ptr::write_volatile((*m).prev as *mut usize, (*m).next);
+    let after = (*m).next & !1;
+    if after != head {
+        *(after as *mut usize).sub(1) = (*m).prev;
+    }
+    ((*m).prev, (*m).next) = (0, 0);
+}
+
+unsafe fn take_special(m: *mut Mutex, wait: Wait) -> c_int {
+    let (kind, me) = ((*m).kind, tid());
+    let robust = kind & KIND_ROBUST != 0;
+    if kind & KIND_PROTECT != 0 {
+        if let Some(r) = again(m, (*m).owner.load(Ordering::Relaxed) == me, wait) {
+            return r;
         }
+        let e = raise((*m).ceiling);
+        if e != 0 {
+            return e;
+        }
+        let r = take_plain(m, wait);
+        if r != 0 {
+            lower((*m).ceiling);
+            return r;
+        }
+        (*m).owner.store(me, Ordering::Relaxed);
+        (*m).count = 1;
+        return 0;
+    }
+    if let Some(r) = again(m, (*m).lock.load(Ordering::Relaxed) & TID == me as u32, wait) {
+        return r;
+    }
+    if robust {
+        pending(m);
+    }
+    let died = if kind & KIND_INHERIT != 0 { take_inherit(m, wait) } else { take_robust(m, wait) };
+    let died = match died {
+        Ok(d) => d,
+        Err(e) => {
+            if robust {
+                settled();
+            }
+            return e;
+        }
+    };
+    if robust && (*m).owner.load(Ordering::Relaxed) == LOST {
+        release_special(m);
+        settled();
+        return ENOTRECOVERABLE;
+    }
+    (*m).count = 1;
+    (*m).owner.store(if died { INCONSISTENT } else { me }, Ordering::Relaxed);
+    if robust {
+        enlist(m);
+        settled();
+    }
+    if died { EOWNERDEAD } else { 0 }
+}
+/// Ok(true) if the thread that had it has died.
+unsafe fn take_robust(m: *mut Mutex, wait: Wait) -> Result<bool, c_int> {
+    let me = tid() as u32;
+    let mut waiters = 0;
+    loop {
+        let old = (*m).lock.load(Ordering::Relaxed);
+        if old & OWNER_DIED != 0 || old & TID == 0 {
+            let new = me | old & WAITERS | waiters;
+            if (*m).lock.compare_exchange(old, new, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+                return Ok(old & OWNER_DIED != 0);
+            }
+            continue;
+        }
+        let Until(abs, clock) = wait else { return Err(EBUSY) };
+        if old & WAITERS == 0 && (*m).lock.compare_exchange(old, old | WAITERS, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+            continue;
+        }
+        if !valid_ts(abs) {
+            return Err(EINVAL);
+        }
+        // The kernel wakes the next one itself if the owner dies, always as if shared.
+        if futex_wait(&(*m).lock, old | WAITERS, abs, clock, true) == ETIMEDOUT {
+            return Err(ETIMEDOUT);
+        }
+        waiters = WAITERS;
+    }
+}
+unsafe fn private(m: *const Mutex) -> usize {
+    if (*m).kind & (KIND_ROBUST | KIND_PSHARED) != 0 { 0 } else { FUTEX_PRIVATE }
+}
+/// The kernel passes such a mutex on itself, so that it knows whose priority to raise.
+unsafe fn take_inherit(m: *mut Mutex, wait: Wait) -> Result<bool, c_int> {
+    let me = tid() as u32;
+    if (*m).lock.compare_exchange(0, me, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+        return Ok(false);
+    }
+    let word = ptr::addr_of!((*m).lock) as usize;
+    loop {
+        let r = match wait {
+            No => fl::sys::sc4(fl::sys::FUTEX, word, 8 | private(m), 0, 0),
+            Until(abs, _) if !valid_ts(abs) => return Err(EINVAL),
+            // FUTEX_LOCK_PI counts time as the wall clock does, FUTEX_LOCK_PI2 as the other one.
+            Until(abs, 1) if !abs.is_null() => fl::sys::sc4(fl::sys::FUTEX, word, 13 | private(m), 0, abs as usize),
+            Until(abs, _) => fl::sys::sc4(fl::sys::FUTEX, word, 6 | private(m), 0, abs as usize),
+        };
+        match -r as c_int {
+            0 => break,
+            EINTR => {}
+            EAGAIN if matches!(wait, No) => return Err(EBUSY),
+            EAGAIN => {}
+            EDEADLK if matches!(wait, No) => return Err(EBUSY),
+            // Waiting for oneself, or for a thread that is gone: glibc's way is to wait for ever.
+            EDEADLK | 3 if (*m).kind & KIND_MASK != MUTEX_ERRORCHECK && (*m).kind & KIND_ROBUST == 0 => match wait {
+                Until(abs, clock) if !abs.is_null() => {
+                    let never = AtomicU32::new(0);
+                    while futex_wait(&never, 0, abs, clock, false) != ETIMEDOUT {}
+                    return Err(ETIMEDOUT);
+                }
+                _ => loop {
+                    fl::sys::sc0(34);
+                },
+            },
+            e => return Err(e),
+        }
+    }
+    let old = (*m).lock.fetch_and(!OWNER_DIED, Ordering::Relaxed);
+    Ok(old & OWNER_DIED != 0)
+}
+/// Let go of the lock word itself.
+unsafe fn release_special(m: *mut Mutex) {
+    if (*m).kind & KIND_INHERIT != 0 {
+        if (*m).lock.compare_exchange(tid() as u32, 0, Ordering::Release, Ordering::Relaxed).is_err() {
+            fl::sys::sc3(fl::sys::FUTEX, ptr::addr_of!((*m).lock) as usize, 7 | private(m), 0);
+        }
+    } else if (*m).lock.swap(0, Ordering::Release) & WAITERS != 0 {
+        futex_wake(&(*m).lock, 1, true);
+    }
+}
+
+// Priority ceilings: a thread runs at the highest one of the mutexes it holds.
+
+/// About to take a mutex with this ceiling.
+unsafe fn raise(ceiling: i16) -> c_int {
+    let t = fl::tls::current();
+    if (*t).ceilings.is_null() {
+        let mut own = 0;
+        fl::sys::sc2(143, 0, ptr::addr_of_mut!(own) as usize);
+        (*t).own_priority = (fl::sys::sc1(145, 0) as c_int, own);
+        let c = fl::malloc::calloc(100, 4).cast::<[u32; 100]>();
+        if c.is_null() {
+            return 12;
+        }
+        (*t).ceilings = c;
+    }
+    if (*t).own_priority.1 > c_int::from(ceiling) {
+        return EINVAL;
+    }
+    let before = highest(t);
+    (*(*t).ceilings)[ceiling as usize] += 1;
+    let e = if c_int::from(ceiling) > before { run_at(t, ceiling.into()) } else { 0 };
+    if e != 0 {
+        (*(*t).ceilings)[ceiling as usize] -= 1;
+    }
+    e
+}
+unsafe fn lower(ceiling: i16) {
+    let t = fl::tls::current();
+    if !(*t).ceilings.is_null() && (*(*t).ceilings)[ceiling as usize] > 0 {
+        (*(*t).ceilings)[ceiling as usize] -= 1;
+        let now = highest(t);
+        if now < c_int::from(ceiling) {
+            run_at(t, now);
+        }
+    }
+}
+unsafe fn highest(t: *mut fl::tls::Thread) -> c_int {
+    (*(*t).ceilings).iter().rposition(|n| *n > 0).map_or(0, |i| i as c_int).max((*t).own_priority.1)
+}
+unsafe fn run_at(t: *mut fl::tls::Thread, priority: c_int) -> c_int {
+    let (policy, own) = (*t).own_priority;
+    let policy = if priority > own && policy == 0 { 1 } else { policy };
+    -fl::sys::sc3(144, 0, policy as usize, ptr::addr_of!(priority) as usize) as c_int
+}
+#[no_mangle]
+pub unsafe extern "C" fn pthread_mutex_getprioceiling(m: *const Mutex, c: *mut c_int) -> c_int {
+    if (*m).kind & KIND_PROTECT == 0 {
+        return EINVAL;
+    }
+    *c = (*m).ceiling.into();
+    0
+}
+/// Changes it while holding the mutex, without following its rules for priorities.
+#[no_mangle]
+pub unsafe extern "C" fn pthread_mutex_setprioceiling(m: *mut Mutex, new: c_int, old: *mut c_int) -> c_int {
+    let (low, high) = fifo_range();
+    if (*m).kind & KIND_PROTECT == 0 || !(low..=high).contains(&new) {
+        return EINVAL;
+    }
+    let mine = (*m).owner.load(Ordering::Relaxed) == tid();
+    if mine && (*m).kind & KIND_MASK == MUTEX_ERRORCHECK {
         return EDEADLK;
     }
-    let shared = (*m).kind & KIND_PSHARED != 0;
-    if (*m).lock.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_err() {
-        let mut spins = 0;
-        loop {
-            if spins < 100 {
-                if (*m).lock.load(Ordering::Relaxed) == 0
-                    && (*m).lock.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok()
-                {
-                    break;
-                }
-                spins += 1;
-                core::hint::spin_loop();
-                continue;
-            }
-            if (*m).lock.swap(2, Ordering::Acquire) == 0 {
-                break;
-            }
-            if !valid_ts(abs) {
-                return EINVAL;
-            }
-            if futex_wait(&(*m).lock, 2, abs, clock, shared) == ETIMEDOUT {
-                return ETIMEDOUT;
-            }
-        }
+    let held = mine && (*m).kind & KIND_MASK == MUTEX_RECURSIVE;
+    if !held {
+        take_plain(m, FOREVER);
     }
-    (*m).owner.store(me, Ordering::Relaxed);
-    (*m).count = 1;
+    if !old.is_null() {
+        *old = (*m).ceiling.into();
+    }
+    if held {
+        let e = raise(new as i16);
+        if e != 0 {
+            return e;
+        }
+        lower((*m).ceiling);
+    }
+    (*m).ceiling = new as i16;
+    if !held && (*m).lock.swap(0, Ordering::Release) == 2 {
+        futex_wake(&(*m).lock, 1, (*m).kind & KIND_PSHARED != 0);
+    }
     0
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn pthread_mutex_lock(m: *mut Mutex) -> c_int {
-    mutex_lock(m, ptr::null(), 0)
+    take(m, FOREVER)
 }
 #[no_mangle]
 pub unsafe extern "C" fn pthread_mutex_timedlock(m: *mut Mutex, abs: *const Timespec) -> c_int {
-    mutex_lock(m, abs, 0)
+    take(m, Until(abs, 0))
 }
 #[no_mangle]
 pub unsafe extern "C" fn pthread_mutex_clocklock(m: *mut Mutex, clock: c_int, abs: *const Timespec) -> c_int {
-    mutex_lock(m, abs, clock)
+    if !(0..=1).contains(&clock) {
+        return EINVAL;
+    }
+    take(m, Until(abs, clock))
 }
 #[no_mangle]
 pub unsafe extern "C" fn pthread_mutex_trylock(m: *mut Mutex) -> c_int {
-    let kind = (*m).kind & KIND_MASK;
-    let me = tid();
-    if kind == MUTEX_RECURSIVE && (*m).owner.load(Ordering::Relaxed) == me {
-        (*m).count += 1;
-        return 0;
-    }
-    if (*m).lock.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_err() {
-        return EBUSY;
-    }
-    (*m).owner.store(me, Ordering::Relaxed);
-    (*m).count = 1;
-    0
+    take(m, No)
 }
 #[no_mangle]
 pub unsafe extern "C" fn pthread_mutex_unlock(m: *mut Mutex) -> c_int {
-    let kind = (*m).kind & KIND_MASK;
-    if kind != MUTEX_NORMAL {
+    let kind = (*m).kind;
+    if kind & KIND_SPECIAL != 0 {
+        return unlock_special(m);
+    }
+    if matches!(kind & KIND_MASK, MUTEX_RECURSIVE | MUTEX_ERRORCHECK) {
         if (*m).owner.load(Ordering::Relaxed) != tid() {
             return EPERM;
         }
-        if kind == MUTEX_RECURSIVE && (*m).count > 1 {
+        if kind & KIND_MASK == MUTEX_RECURSIVE && (*m).count > 1 {
             (*m).count -= 1;
             return 0;
         }
@@ -247,12 +572,47 @@ pub unsafe extern "C" fn pthread_mutex_unlock(m: *mut Mutex) -> c_int {
     (*m).owner.store(0, Ordering::Relaxed);
     (*m).count = 0;
     if (*m).lock.swap(0, Ordering::Release) == 2 {
-        futex_wake(&(*m).lock, 1, (*m).kind & KIND_PSHARED != 0);
+        futex_wake(&(*m).lock, 1, kind & KIND_PSHARED != 0);
+    }
+    0
+}
+unsafe fn unlock_special(m: *mut Mutex) -> c_int {
+    let kind = (*m).kind;
+    let robust = kind & KIND_ROBUST != 0;
+    let mine = if kind & KIND_PROTECT != 0 { (*m).owner.load(Ordering::Relaxed) == tid() } else { (*m).lock.load(Ordering::Relaxed) & TID == tid() as u32 };
+    if !mine && (robust || kind & KIND_MASK != 0) {
+        return EPERM;
+    }
+    if kind & KIND_MASK == MUTEX_RECURSIVE && (*m).count > 1 {
+        (*m).count -= 1;
+        return 0;
+    }
+    let lost = robust && (*m).owner.load(Ordering::Relaxed) == INCONSISTENT;
+    (*m).owner.store(if lost { LOST } else { 0 }, Ordering::Relaxed);
+    (*m).count = 0;
+    if kind & KIND_PROTECT != 0 {
+        if (*m).lock.swap(0, Ordering::Release) == 2 {
+            futex_wake(&(*m).lock, 1, kind & KIND_PSHARED != 0);
+        }
+        lower((*m).ceiling);
+        return 0;
+    }
+    if robust {
+        pending(m);
+        delist(m);
+    }
+    release_special(m);
+    if robust {
+        settled();
     }
     0
 }
 #[no_mangle]
-pub unsafe extern "C" fn pthread_mutex_consistent(_m: *mut Mutex) -> c_int {
+pub unsafe extern "C" fn pthread_mutex_consistent(m: *mut Mutex) -> c_int {
+    if (*m).kind & KIND_ROBUST == 0 || (*m).owner.load(Ordering::Relaxed) != INCONSISTENT {
+        return EINVAL;
+    }
+    (*m).owner.store(tid(), Ordering::Relaxed);
     0
 }
 
@@ -327,11 +687,15 @@ unsafe fn cond_wait(c: *mut Cond, m: *mut Mutex, abs: *const Timespec, clock: c_
     // a recursive mutex held several times is released fully and taken back as it was
     let saved = (*m).count;
     (*m).count = 1;
-    pthread_mutex_unlock(m);
+    let e = pthread_mutex_unlock(m);
+    if e != 0 {
+        (*m).count = saved;
+        return e;
+    }
     let r = futex_wait_point(&(*c).seq, seq, abs, clock, (*c).shared != 0);
     // relock (marking it contended: others may be waiting after a broadcast)
-    let mut rr = mutex_lock(m, ptr::null(), 0);
-    if rr == 0 {
+    let mut rr = pthread_mutex_lock(m);
+    if rr == 0 || rr == EOWNERDEAD {
         (*m).count = saved.max(1);
     }
     if fl::sys::wanted() {
@@ -340,7 +704,7 @@ unsafe fn cond_wait(c: *mut Cond, m: *mut Mutex, abs: *const Timespec, clock: c_
         pthread_cond_signal(c);
         super::cancel::point();
     }
-    if r == ETIMEDOUT {
+    if rr == 0 && r == ETIMEDOUT {
         rr = ETIMEDOUT;
     }
     rr
@@ -820,12 +1184,19 @@ pub unsafe extern "C" fn pthread_yield() -> c_int {
     fl::sys::sc0(24 /* sched_yield */);
     0
 }
+/// How many threads should run at once, says the program. Every thread has a kernel thread of its own
+/// here, as in glibc, so it is only remembered.
+static CONCURRENCY: AtomicI32 = AtomicI32::new(0);
 #[no_mangle]
 pub unsafe extern "C" fn pthread_getconcurrency() -> c_int {
-    0
+    CONCURRENCY.load(Ordering::Relaxed)
 }
 #[no_mangle]
-pub unsafe extern "C" fn pthread_setconcurrency(_n: c_int) -> c_int {
+pub unsafe extern "C" fn pthread_setconcurrency(n: c_int) -> c_int {
+    if n < 0 {
+        return EINVAL;
+    }
+    CONCURRENCY.store(n, Ordering::Relaxed);
     0
 }
 #[no_mangle]

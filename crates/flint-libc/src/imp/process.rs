@@ -194,7 +194,8 @@ pub struct SpawnAttr {
     sigmask: sigset_t,
     prio: c_int,
     policy: c_int,
-    _pad: [c_int; 16],
+    cgroup: c_int,
+    _pad: [c_int; 15],
 }
 
 /// musl's posix_spawn_file_actions_t (80 bytes); `actions` points at our list.
@@ -222,12 +223,18 @@ const FA_DUP2: c_int = 2;
 const FA_OPEN: c_int = 3;
 const FA_CHDIR: c_int = 4;
 const FA_FCHDIR: c_int = 5;
+const FA_CLOSEFROM: c_int = 6;
+const FA_TCSETPGRP: c_int = 7;
 
 const SPAWN_RESETIDS: c_short = 1;
 const SPAWN_SETPGROUP: c_short = 2;
 const SPAWN_SETSIGDEF: c_short = 4;
 const SPAWN_SETSIGMASK: c_short = 8;
+const SPAWN_SETSCHEDPARAM: c_short = 0x10;
+const SPAWN_SETSCHEDULER: c_short = 0x20;
 const SPAWN_SETSID: c_short = 0x80;
+/// glibc's: start in the cgroup that `cgroup` is an open directory of
+const SPAWN_SETCGROUP: c_short = 0x100;
 
 #[no_mangle]
 pub unsafe extern "C" fn posix_spawnattr_init(a: *mut SpawnAttr) -> c_int {
@@ -280,6 +287,13 @@ pub unsafe extern "C" fn posix_spawn_file_actions_destroy(fa: *mut FileActions) 
     0
 }
 
+/// Can this be a descriptor at all?
+unsafe fn usable(fd: c_int) -> bool {
+    let mut l = [0u64; 2];
+    sc4(302, 0, 7, 0, l.as_mut_ptr() as usize);
+    fd >= 0 && (fd as u64) < l[0]
+}
+
 unsafe fn add_action(fa: *mut FileActions, kind: c_int, fd: c_int, fd2: c_int, path: *const c_char, flags: c_int, mode: mode_t) -> c_int {
     let a = malloc::malloc(core::mem::size_of::<Action>()) as *mut Action;
     if a.is_null() {
@@ -309,14 +323,23 @@ unsafe fn add_action(fa: *mut FileActions, kind: c_int, fd: c_int, fd2: c_int, p
 
 #[no_mangle]
 pub unsafe extern "C" fn posix_spawn_file_actions_addclose(fa: *mut FileActions, fd: c_int) -> c_int {
+    if !usable(fd) {
+        return EBADF;
+    }
     add_action(fa, FA_CLOSE, fd, 0, ptr::null(), 0, 0)
 }
 #[no_mangle]
 pub unsafe extern "C" fn posix_spawn_file_actions_adddup2(fa: *mut FileActions, fd: c_int, to: c_int) -> c_int {
+    if !usable(fd) || !usable(to) {
+        return EBADF;
+    }
     add_action(fa, FA_DUP2, fd, to, ptr::null(), 0, 0)
 }
 #[no_mangle]
 pub unsafe extern "C" fn posix_spawn_file_actions_addopen(fa: *mut FileActions, fd: c_int, path: *const c_char, flags: c_int, mode: mode_t) -> c_int {
+    if !usable(fd) {
+        return EBADF;
+    }
     add_action(fa, FA_OPEN, fd, 0, path, flags, mode)
 }
 #[no_mangle]
@@ -325,7 +348,24 @@ pub unsafe extern "C" fn posix_spawn_file_actions_addchdir_np(fa: *mut FileActio
 }
 #[no_mangle]
 pub unsafe extern "C" fn posix_spawn_file_actions_addfchdir_np(fa: *mut FileActions, fd: c_int) -> c_int {
+    if !usable(fd) {
+        return EBADF;
+    }
     add_action(fa, FA_FCHDIR, fd, 0, ptr::null(), 0, 0)
+}
+/// Close this descriptor and all above it.
+pub unsafe fn add_closefrom(fa: *mut FileActions, fd: c_int) -> c_int {
+    if !usable(fd) {
+        return EBADF;
+    }
+    add_action(fa, FA_CLOSEFROM, fd, 0, ptr::null(), 0, 0)
+}
+/// Make the child's process group the one in front on this terminal.
+pub unsafe fn add_tcsetpgrp(fa: *mut FileActions, fd: c_int) -> c_int {
+    if !usable(fd) {
+        return EBADF;
+    }
+    add_action(fa, FA_TCSETPGRP, fd, 0, ptr::null(), 0, 0)
 }
 
 /// In the child: apply attributes and file actions, exec, and on failure send errno up the pipe.
@@ -336,13 +376,25 @@ unsafe fn spawn_child(
     argv: *const *const c_char,
     envp: *const *const c_char,
     search: bool,
-    report: c_int,
+    mut report: c_int,
+    old_mask: u64,
 ) -> ! {
-    let fail = |e: i32| -> ! {
-        sc3(sys::WRITE, report as usize, &e as *const i32 as usize, 4);
-        start::_exit(127)
-    };
+    fn fail_to(report: c_int, e: i32) -> ! {
+        // SAFETY: writes four bytes from the stack.
+        unsafe {
+            sc3(sys::WRITE, report as usize, &e as *const i32 as usize, 4);
+            start::_exit(127)
+        }
+    }
+    let fail = |e: i32| -> ! { fail_to(report, e) };
     if let Some(a) = attr.as_ref() {
+        if a.flags & (SPAWN_SETSCHEDPARAM | SPAWN_SETSCHEDULER) != 0 {
+            let p = ptr::addr_of!(a.prio) as usize;
+            let r = if a.flags & SPAWN_SETSCHEDULER != 0 { sc3(144, 0, a.policy as usize, p) } else { sc2(142, 0, p) };
+            if r < 0 {
+                fail((-r) as i32);
+            }
+        }
         if a.flags & SPAWN_SETSID != 0 && sc0(sys::SETSID) < 0 {
             fail(errno::EPERM);
         }
@@ -367,8 +419,37 @@ unsafe fn spawn_child(
     }
     let mut act = fa.as_ref().map(|f| f.actions).unwrap_or(ptr::null_mut());
     while let Some(a) = act.as_ref() {
+        // The way to report an error moves out of the way of a descriptor with its number.
+        if a.fd == report && a.kind == FA_OPEN || a.fd2 == report && a.kind == FA_DUP2 {
+            let n = sc3(sys::FCNTL, report as usize, 1030, 0);
+            if n < 0 {
+                fail_to(report, (-n) as i32);
+            }
+            report = n as c_int;
+        }
         let r = match a.kind {
-            FA_CLOSE => sc1(sys::CLOSE, a.fd as usize),
+            // One that is not open is no error.
+            FA_CLOSE => {
+                if a.fd != report {
+                    sc1(sys::CLOSE, a.fd as usize);
+                }
+                0
+            }
+            FA_CLOSEFROM => {
+                let (low, up) = (a.fd as usize, report as usize);
+                if low <= up {
+                    if low < up {
+                        sc3(436, low, up - 1, 0);
+                    }
+                    sc3(436, up + 1, 0xffff_ffff, 0)
+                } else {
+                    sc3(436, low, 0xffff_ffff, 0)
+                }
+            }
+            FA_TCSETPGRP => {
+                let group = sc0(sys::GETPGRP) as c_int;
+                sc3(16, a.fd as usize, 0x5410, ptr::addr_of!(group) as usize)
+            }
             FA_DUP2 => {
                 if a.fd == a.fd2 {
                     // dup2 onto itself would keep FD_CLOEXEC: clear it instead
@@ -392,25 +473,51 @@ unsafe fn spawn_child(
             _ => 0,
         };
         if r < 0 {
-            fail((-r) as i32);
+            fail_to(report, (-r) as i32);
         }
         act = a.next;
     }
     // the signal mask last, so it does not get in the way of the steps above
-    let mask = attr.as_ref().filter(|a| a.flags & SPAWN_SETSIGMASK != 0).map(|a| a.sigmask.val[0]);
-    if let Some(m) = mask {
-        sc4(sys::RT_SIGPROCMASK, 2 /* SIG_SETMASK */, &m as *const u64 as usize, 0, 8);
-    }
+    let m = attr.as_ref().filter(|a| a.flags & SPAWN_SETSIGMASK != 0).map_or(old_mask, |a| a.sigmask.val[0]);
+    sc4(sys::RT_SIGPROCMASK, 2 /* SIG_SETMASK */, &m as *const u64 as usize, 0, 8);
     if search {
         exec_search(path, argv, envp);
     } else {
         execve(path, argv, envp);
     }
-    fail(errno::get())
+    fail_to(report, errno::get())
 }
 
-unsafe fn spawn(
+/// fork for posix_spawn: without the handlers that go with fork, and perhaps into a cgroup. With
+/// `pidfd` the kernel also gives a descriptor for the child.
+unsafe fn spawn_fork(pidfd: *mut c_int, cgroup: Option<c_int>) -> isize {
+    crate::imp::malloc::lock_for_fork();
+    let r = if pidfd.is_null() && cgroup.is_none() {
+        sc0(sys::FORK)
+    } else {
+        // struct clone_args; the signal at the end is SIGCHLD
+        let mut a = [0u64; 11];
+        if !pidfd.is_null() {
+            a[0] |= 0x1000;
+            a[1] = pidfd as u64;
+        }
+        a[4] = 17;
+        if let Some(c) = cgroup {
+            a[0] |= 0x2_0000_0000;
+            a[10] = c as u64;
+        }
+        sc2(435, a.as_ptr() as usize, 88)
+    };
+    crate::imp::malloc::unlock_after_fork(r == 0);
+    if r == 0 {
+        thread::after_fork();
+    }
+    r
+}
+
+pub unsafe fn spawn(
     pid: *mut pid_t,
+    pidfd: *mut c_int,
     path: *const c_char,
     fa: *const FileActions,
     attr: *const SpawnAttr,
@@ -426,18 +533,19 @@ unsafe fn spawn(
     let all: u64 = !0;
     let mut old: u64 = 0;
     sc4(sys::RT_SIGPROCMASK, 0, &all as *const u64 as usize, &mut old as *mut u64 as usize, 8);
-    let child = fork();
+    let cgroup = attr.as_ref().filter(|a| a.flags & SPAWN_SETCGROUP != 0).map(|a| a.cgroup);
+    let mut fd = -1;
+    let child = spawn_fork(if pidfd.is_null() { ptr::null_mut() } else { &mut fd }, cgroup);
     if child == 0 {
         sc1(sys::CLOSE, p[0] as usize);
-        // restore the parent's mask in the child (SETSIGMASK may replace it later)
-        sc4(sys::RT_SIGPROCMASK, 2, &old as *const u64 as usize, 0, 8);
-        spawn_child(path, fa, attr, argv, envp, search, p[1]);
+        spawn_child(path, fa, attr, argv, envp, search, p[1], old);
     }
+    let child = if child < 0 { child as i32 } else { child as pid_t };
     sc4(sys::RT_SIGPROCMASK, 2, &old as *const u64 as usize, 0, 8);
     sc1(sys::CLOSE, p[1] as usize);
     if child < 0 {
         sc1(sys::CLOSE, p[0] as usize);
-        return errno::get();
+        return -child;
     }
     let mut e: i32 = 0;
     let n = loop {
@@ -451,7 +559,13 @@ unsafe fn spawn(
         // exec failed: reap the child and report why
         let mut st = 0;
         sc4(sys::WAIT4, child as usize, &mut st as *mut c_int as usize, 0, 0);
+        if fd >= 0 {
+            sc1(sys::CLOSE, fd as usize);
+        }
         return e;
+    }
+    if !pidfd.is_null() {
+        *pidfd = fd;
     }
     if !pid.is_null() {
         *pid = child;
@@ -464,7 +578,7 @@ pub unsafe extern "C" fn posix_spawn(
     pid: *mut pid_t, path: *const c_char, fa: *const FileActions, attr: *const SpawnAttr,
     argv: *const *const c_char, envp: *const *const c_char,
 ) -> c_int {
-    spawn(pid, path, fa, attr, argv, envp, false)
+    spawn(pid, ptr::null_mut(), path, fa, attr, argv, envp, false)
 }
 
 #[no_mangle]
@@ -472,5 +586,5 @@ pub unsafe extern "C" fn posix_spawnp(
     pid: *mut pid_t, file: *const c_char, fa: *const FileActions, attr: *const SpawnAttr,
     argv: *const *const c_char, envp: *const *const c_char,
 ) -> c_int {
-    spawn(pid, file, fa, attr, argv, envp, true)
+    spawn(pid, ptr::null_mut(), file, fa, attr, argv, envp, true)
 }

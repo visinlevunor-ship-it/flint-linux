@@ -382,15 +382,16 @@ pub unsafe fn bind(scope: &[*mut crate::loader::Dso]) {
     if let Some(a) = program_copy(scope, &[b"optopt"]) {
         OPTOPT = a as *mut c_int;
     }
+    super::argp::bind(scope);
 }
 
 /// struct option
 #[repr(C)]
 pub struct LongOpt {
-    name: *const c_char,
-    has_arg: c_int,
-    flag: *mut c_int,
-    val: c_int,
+    pub name: *const c_char,
+    pub has_arg: c_int,
+    pub flag: *mut c_int,
+    pub val: c_int,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -400,6 +401,7 @@ enum Ordering {
     ReturnInOrder,
 }
 
+#[derive(Clone, Copy)]
 struct GetoptState {
     next: *const c_char,
     first_nonopt: c_int,
@@ -417,6 +419,33 @@ unsafe fn prog_name(argv: *const *mut c_char) -> &'static [u8] {
 }
 
 static mut QUIET: bool = false;
+
+/// getopt with variables of its own, for argp.
+pub struct Getopt {
+    pub optarg: *mut c_char,
+    pub optind: c_int,
+    pub opterr: c_int,
+    pub optopt: c_int,
+    state: GetoptState,
+}
+impl Getopt {
+    pub fn new() -> Getopt {
+        Getopt { optarg: ptr::null_mut(), optind: 1, opterr: 1, optopt: 0, state: GetoptState { next: ptr::null(), first_nonopt: 1, last_nonopt: 1, initialized: false } }
+    }
+    unsafe fn swap(&mut self) {
+        core::mem::swap(&mut self.optarg, &mut *OPTARG);
+        core::mem::swap(&mut self.optind, &mut *OPTIND);
+        core::mem::swap(&mut self.opterr, &mut *OPTERR);
+        core::mem::swap(&mut self.optopt, &mut *OPTOPT);
+        core::mem::swap(&mut self.state, &mut *ptr::addr_of_mut!(GS));
+    }
+    pub unsafe fn next(&mut self, argc: c_int, argv: *mut *mut c_char, os: *const c_char, lo: *const LongOpt, long_only: bool) -> c_int {
+        self.swap();
+        let r = getopt_internal(argc, argv, os, lo, ptr::null_mut(), long_only);
+        self.swap();
+        r
+    }
+}
 
 unsafe fn complain(argv: *const *mut c_char, parts: &[&[u8]]) {
     // a leading ':' in the option string silences the messages
@@ -650,7 +679,19 @@ unsafe fn long_option(argc: c_int, argv: *mut *mut c_char, os: &[u8], longopts: 
     let hit = exact.or(if ambiguous { None } else { found });
     let full = *argv.add(*OPTIND as usize);
     if ambiguous && exact.is_none() {
-        complain(argv, &[b"option '", fl::mem::cstr(full), b"' is ambiguous"]);
+        let dashes: &[u8] = if fl::mem::cstr(full).starts_with(b"--") { b"--" } else { b"-" };
+        let mut m = [b"option '", fl::mem::cstr(full), b"' is ambiguous; possibilities:"].concat();
+        for i in 0.. {
+            let o = &*longopts.add(i);
+            if o.name.is_null() {
+                break;
+            }
+            let on = fl::mem::cstr(o.name);
+            if on.starts_with(name) {
+                m.extend([b" '", dashes, on, b"'"].concat());
+            }
+        }
+        complain(argv, &[&m]);
         gs.next = ptr::null();
         *OPTIND += 1;
         *OPTOPT = 0;

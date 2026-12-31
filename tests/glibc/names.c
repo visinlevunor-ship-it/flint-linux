@@ -4,6 +4,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <resolv.h>
+extern const struct res_sym __p_type_syms[], __p_class_syms[];
 static void hex(const void *p, int n) { const unsigned char *b = p; while (n-- > 0) printf("%02x", *b++); puts(""); }
 int main(void) {
     static const char *n[] = {"example.com", "example.com.", ".", "", "a..b", "a\\.b.c", "\\065\\255.x", "sp ace.x", "x\\", "\\300", "WWW.Example.Org", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b", "a.b.", "*.b.c", "\"q\";(x)@$.y"};

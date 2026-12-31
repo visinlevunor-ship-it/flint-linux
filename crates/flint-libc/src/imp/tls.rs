@@ -62,6 +62,15 @@ pub struct Thread {
     pub old_cleanup: usize,
     /// The exception that carries a leaving thread through C++ frames
     pub exception: [usize; 8],
+    /// The robust mutexes this thread holds, for the kernel (struct robust_list_head): the first
+    /// one, where the lock is in each, and the one being locked or unlocked right now. Registered
+    /// with the kernel once `robust_on` is set.
+    pub robust: [usize; 3],
+    pub robust_on: bool,
+    /// For mutexes with a priority ceiling: how many are held of each, and the thread's own
+    /// policy and priority
+    pub ceilings: *mut [u32; 100],
+    pub own_priority: (i32, i32),
 }
 
 /// One object's TLS template and where its block sits: `offset` bytes below the thread

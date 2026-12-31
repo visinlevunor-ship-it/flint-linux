@@ -8,6 +8,7 @@ pub mod string;
 pub mod locale;
 pub mod umem;
 pub mod stdio;
+pub mod argp;
 pub mod printf;
 pub mod scanf;
 pub mod misc;

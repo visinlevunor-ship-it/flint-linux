@@ -16,6 +16,16 @@ SLOW = float(os.environ.get("SLOW", "1"))
 
 SAE = "wpa_key_mgmt=SAE\nieee80211w=2\nsae_password=secret-password\n"
 PSK = "wpa_passphrase=secret-password\n"
+# Enterprise: hostapd is the login server as well.
+EAP = "ieee8021x=1\neap_server=1\neap_user_file=/opt/ap/{users}\nca_cert=/opt/ap/{cert}.pem\nserver_cert=/opt/ap/{cert}.pem\nprivate_key=/opt/ap/{cert}.key\n"
+def eap(users, cert="rsa", mgmt="WPA-EAP\nieee80211w=1"):
+    return f"wpa_key_mgmt={mgmt}\n" + EAP.format(users=users, cert=cert)
+USERS = {
+    "peap.users": '* PEAP\n"ann" MSCHAPV2 "secret-password" [2]\n"ann@school.org" MSCHAPV2 "secret-password" [2]\n',
+    "ttls.users": '* TTLS\n"ann" TTLS-MSCHAPV2 "secret-password" [2]\n',
+    "pap.users": '* TTLS\n"ann" TTLS-PAP "secret-password" [2]\n',
+}
+ANN = "--user ann secret-password"
 # name: hostapd settings, password, what `net wifi connect` must say
 OK = "Connected, getting an address"
 NETWORKS = {
@@ -29,6 +39,17 @@ NETWORKS = {
     "wpa3-busy": (SAE + "sae_pwe=2\nsae_anti_clogging_threshold=0\n", "secret-password", OK),
     "wpa3-busy-old": (SAE + "sae_pwe=0\nsae_anti_clogging_threshold=0\n", "secret-password", OK),
     "wpa3-wrong": (SAE + "sae_pwe=2\n", "other-password", "wrong password"),
+    "peap": (eap("peap.users"), ANN, OK),
+    "peap-hidden-name": (eap("peap.users"), "--user ann@school.org secret-password", OK),
+    "peap-ecdsa": (eap("peap.users", "ec"), ANN, OK),
+    "peap-wpa3": (eap("peap.users", mgmt="WPA-EAP-SHA256\nieee80211w=2"), ANN, OK),
+    "peap-long": (eap("peap.users") + "fragment_size=300\n", ANN, OK),
+    "peap-wrong": (eap("peap.users"), "--user ann other-password", "wrong user name or password"),
+    "peap-nobody": (eap("peap.users"), "--user bob secret-password", "wrong user name or password"),
+    "ttls": (eap("ttls.users"), ANN, OK),
+    "ttls-wrong": (eap("ttls.users"), "--user ann other-password", "wrong user name or password"),
+    "ttls-pap": (eap("pap.users"), ANN + " --pap", OK),
+    "ttls-pap-wrong": (eap("pap.users"), "--user ann other-password --pap", "wrong user name or password"),
 }
 
 
@@ -45,6 +66,15 @@ def build(work):
     for name, (conf, _, _) in NETWORKS.items():
         with open(os.path.join(ap, name + ".conf"), "w") as f:
             f.write(f"interface=wlan1\ndriver=nl80211\nssid={name}\nhw_mode=g\nchannel=1\nwpa=2\nrsn_pairwise=CCMP\n{conf}")
+    for name, text in USERS.items():
+        with open(os.path.join(ap, name), "w") as f:
+            f.write(text)
+    for name, kind in ("rsa", ["rsa:2048"]), ("ec", ["ec", "-pkeyopt", "ec_paramgen_curve:prime256v1"]):
+        subprocess.check_call(["openssl", "req", "-x509", "-newkey", *kind, "-nodes", "-days", "3650", "-subj", f"/CN={name}.example.org",
+                               "-keyout", os.path.join(ap, name + ".key"), "-out", os.path.join(ap, name + ".pem")], stderr=subprocess.DEVNULL)
+    # The same network name as "peap", but somebody else's login server
+    with open(os.path.join(ap, "impostor.conf"), "w") as f:
+        f.write(open(os.path.join(ap, "peap.conf")).read().replace("/rsa.", "/ec."))
     base, early = os.path.join(work, "base.img"), os.path.join(work, "early.img")
     subprocess.check_call([os.path.join(ROOT, "image", "build-initramfs.sh"), base], env={**os.environ, "OVERLAY": os.path.join(work, "overlay")})
     paths = ["drivers/net/wireless/virtual/mac80211_hwsim", "crypto/", "lib/crypto/", "arch/x86/crypto/", "net/packet/"]
@@ -89,11 +119,15 @@ class Machine:
         return self.expect(pattern, timeout)
 
 
-def try_network(m, name):
-    _, password, want = NETWORKS[name]
-    m.run(f"AP=/opt/ap; $AP/ld-linux-x86-64.so.2 --library-path $AP $AP/hostapd -B -P /run/ap.pid $AP/{name}.conf; echo ap-$?-end", r"ap-\d+-end")
+def start_ap(m, conf):
+    m.run(f"AP=/opt/ap; $AP/ld-linux-x86-64.so.2 --library-path $AP $AP/hostapd -B -P /run/ap.pid $AP/{conf}.conf; echo ap-$?-end", r"ap-\d+-end")
     if not m.text[:m.at].endswith("ap-0-end"):
         raise AssertionError("hostapd did not start")
+
+
+def try_network(m, name):
+    _, password, want = NETWORKS[name]
+    start_ap(m, name)
     got = m.run(f"net wifi connect {name} {password}", rf"{OK}|\nnet: [^\n]*\n", 60)
     if want not in got:
         raise AssertionError(f"expected {want!r}, got {got!r}")
@@ -105,6 +139,12 @@ def try_network(m, name):
         if "group_rekey" in NETWORKS[name][0]:
             time.sleep(15 * SLOW)  # two rekeys
             m.run("echo now-$(net | grep -c 'network  " + name + "')-end", r"now-1-end")
+        if name == "peap":
+            m.run("kill $(cat /run/ap.pid); sleep 3; echo gone-$?-end", r"gone-0-end")
+            start_ap(m, "impostor")
+            got = m.run(f"net wifi connect {name}", rf"{OK}|\nnet: [^\n]*\n", 60)
+            if "not the one from last time" not in got:
+                raise AssertionError(f"an impostor was not noticed: {got!r}")
     m.run("kill $(cat /run/ap.pid); net wifi forget " + name + "; echo off-$?-end", r"off-\d-end")
     time.sleep(3)
 

@@ -153,7 +153,10 @@ pub enum Security {
     WpaOld,
     /// WPA3-Personal without WPA2 beside it.
     Wpa3,
+    /// A user name and password (WPA2 or WPA3-Enterprise).
     Enterprise,
+    /// Enterprise with 192-bit keys or fast roaming only.
+    EnterpriseOther,
     /// WPA2-Personal that requires management frame protection.
     Wpa2Pmf,
 }
@@ -166,13 +169,14 @@ impl Security {
             Security::Wep => "WEP (not supported)",
             Security::WpaOld => "WPA1 (not supported)",
             Security::Wpa3 => "WPA3",
-            Security::Enterprise => "Enterprise (not supported)",
+            Security::Enterprise => "enterprise",
+            Security::EnterpriseOther => "enterprise (a kind that is not supported)",
             Security::Wpa2Pmf => "WPA2",
         }
     }
 
     pub fn supported(self) -> bool {
-        matches!(self, Security::Open | Security::Wpa2 | Security::Wpa2Pmf | Security::Wpa3)
+        matches!(self, Security::Open | Security::Wpa2 | Security::Wpa2Pmf | Security::Wpa3 | Security::Enterprise)
     }
 }
 
@@ -224,8 +228,10 @@ pub fn classify(privacy: bool, rsn: Option<&Rsn>, wpa1: bool) -> Security {
                 Security::Wpa3
             } else if [AKM_PSK, AKM_FT_PSK, AKM_PSK_SHA256].iter().any(|a| r.akm.contains(a)) {
                 Security::WpaOld
-            } else {
+            } else if [AKM_8021X, AKM_8021X_SHA256].iter().any(|a| r.akm.contains(a)) && r.pairwise.contains(&CIPHER_CCMP) {
                 Security::Enterprise
+            } else {
+                Security::EnterpriseOther
             }
         }
         None if wpa1 => Security::WpaOld,

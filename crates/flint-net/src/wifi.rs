@@ -1,5 +1,5 @@
 //! Wi-Fi for netd: saved networks, scanning, joining the best known network (open,
-//! WPA2 or WPA3), staying connected through group rekeys, and reconnecting when the
+//! WPA2, WPA3 or enterprise), staying connected through group rekeys, and reconnecting when the
 //! connection drops.
 
 use std::fs;
@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::crypto::{hex, unhex};
+use crate::eap::{self, Login};
 use crate::eapol::{self, Action, Supplicant};
 use crate::netd::{self, log, nap, write_status, RELOAD, RUN_DIR};
 use crate::nl80211::{self, Bss, Event, Nl80211, Security};
@@ -38,6 +39,8 @@ pub enum Secret {
     Open,
     /// WPA2 works with a key made from the password; WPA3 needs the password itself.
     Password { psk: Option<[u8; 32]>, password: Option<Vec<u8>> },
+    /// Enterprise: a user name and password.
+    Login(Login),
 }
 
 impl Secret {
@@ -47,6 +50,7 @@ impl Secret {
             (Security::Open, Secret::Open) => true,
             (Security::Wpa2 | Security::Wpa2Pmf, Secret::Password { psk, .. }) => psk.is_some(),
             (Security::Wpa3, Secret::Password { password, .. }) => password.is_some(),
+            (Security::Enterprise, Secret::Login(_)) => true,
             _ => false,
         }
     }
@@ -67,6 +71,12 @@ pub fn parse_networks(text: &str) -> Vec<Saved> {
             Some(["psk", k]) if key(k).is_some() => Secret::Password { psk: key(k), password: None },
             Some(["pass", p]) if unhex(p).is_some() => Secret::Password { psk: None, password: unhex(p) },
             Some(["psk", k, "pass", p]) if key(k).is_some() && unhex(p).is_some() => Secret::Password { psk: key(k), password: unhex(p) },
+            Some(["user", u, "pass", p, more @ ..]) => {
+                let text = |h: &str| unhex(h).and_then(|b| String::from_utf8(b).ok());
+                let (Some(user), Some(password)) = (text(u), text(p)) else { continue };
+                let server = more.iter().position(|w| *w == "server").and_then(|i| key(more.get(i + 1)?));
+                Secret::Login(Login { user, password, server, pap: more.contains(&"pap") })
+            }
             _ => continue,
         };
         out.retain(|s| s.ssid != ssid);
@@ -76,7 +86,7 @@ pub fn parse_networks(text: &str) -> Vec<Saved> {
 }
 
 pub fn format_networks(list: &[Saved]) -> String {
-    let mut s = String::from("# Saved Wi-Fi networks, written by `net wifi connect`.\n# SSID (hex), then: open, or psk KEY (from the password, for WPA2), pass PASSWORD (for WPA3), all in hex\n");
+    let mut s = String::from("# Saved Wi-Fi networks, written by `net wifi connect`.\n# SSID (hex), then: open, or psk KEY (from the password, for WPA2), pass PASSWORD (for WPA3),\n# or user NAME pass PASSWORD server CERTIFICATE (enterprise), all in hex\n");
     for n in list {
         s.push_str(&hex(&n.ssid));
         match &n.secret {
@@ -87,6 +97,15 @@ pub fn format_networks(list: &[Saved]) -> String {
                 }
                 if let Some(p) = password {
                     s.push_str(&format!(" pass {}", hex(p)));
+                }
+            }
+            Secret::Login(l) => {
+                s.push_str(&format!(" user {} pass {}", hex(l.user.as_bytes()), hex(l.password.as_bytes())));
+                if let Some(c) = l.server {
+                    s.push_str(&format!(" server {}", hex(&c)));
+                }
+                if l.pap {
+                    s.push_str(" pap");
                 }
             }
         }
@@ -215,6 +234,8 @@ struct Session {
     ap: [u8; 6],
     group_cipher: u32,
     supplicant: Option<Supplicant>,
+    /// Enterprise: the login server's certificate (its hash and name), to remember.
+    server: Option<([u8; 32], String)>,
 }
 
 impl Session {
@@ -307,6 +328,56 @@ fn sae_login(nl: &mut Nl80211, events: &Nl80211, link: &Link, bss: &Bss, passwor
     Err(if keys.is_some() { WRONG.into() } else { "the access point did not answer".into() })
 }
 
+/// Log in to an enterprise network with EAP. Returns the key for the 4-way handshake.
+fn enterprise_login(s: &mut Session, link: &Link, login: &Login) -> Result<[u8; 32], String> {
+    let io = |e: io::Error| e.to_string();
+    // An EAPOL packet: version, type (0 EAP, 1 start), length, body
+    let packet = |kind: u8, body: &[u8]| [&[2, kind][..], &(body.len() as u16).to_be_bytes(), body].concat();
+    let mut peer = eap::Peer::new(login.clone(), random32()[..16].try_into().unwrap());
+    s.eapol.send_to(&s.ap, &packet(1, &[])).map_err(io)?;
+    let mut last: Option<(u8, Vec<u8>)> = None;
+    let mut asked = Instant::now();
+    let mut end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end {
+        wait_either(s.events.sock.fd(), s.eapol.raw_fd(), Duration::from_millis(300));
+        while let Some(ev) = s.events.next_event(Duration::ZERO).map_err(io)? {
+            if let Event::Disconnected(i, reason) = ev {
+                if i == link.index {
+                    // 23 = the login server said no
+                    return Err(if reason == 23 { eap::WRONG.into() } else { format!("disconnected during the login (reason {reason})") });
+                }
+            }
+        }
+        while let Some((frame, from)) = s.eapol.recv_from(Duration::ZERO).map_err(io)? {
+            let Some(len) = frame.get(2..4).map(|l| usize::from(l[0]) << 8 | usize::from(l[1])) else { continue };
+            let Some(body) = frame.get(4..4 + len).filter(|_| from == s.ap && frame[1] == 0) else { continue };
+            end = Instant::now() + Duration::from_secs(20);
+            // A question asked again gets the same answer again.
+            if let Some((_, answer)) = last.as_ref().filter(|(id, _)| body.len() > 4 && body[0] == 1 && body[1] == *id) {
+                s.eapol.send_to(&s.ap, answer).map_err(io)?;
+                continue;
+            }
+            match peer.handle(body)? {
+                eap::Step::Send(p) => {
+                    let f = packet(0, &p);
+                    s.eapol.send_to(&s.ap, &f).map_err(io)?;
+                    last = Some((p[1], f));
+                }
+                eap::Step::Done(pmk) => {
+                    s.server = peer.server();
+                    return Ok(pmk);
+                }
+                eap::Step::Nothing => {}
+            }
+        }
+        if last.is_none() && asked.elapsed() > Duration::from_secs(3) {
+            s.eapol.send_to(&s.ap, &packet(1, &[])).map_err(io)?;
+            asked = Instant::now();
+        }
+    }
+    Err("the login server did not answer".into())
+}
+
 /// Associate and run the 4-way handshake. Err(message) says why it failed.
 fn join(link: &Link, bss: &Bss, secret: &Secret) -> Result<Session, String> {
     let io = |e: io::Error| e.to_string();
@@ -335,7 +406,7 @@ fn join(link: &Link, bss: &Bss, secret: &Secret) -> Result<Session, String> {
             nl.connect(link.index, bss, ie.as_deref()).map_err(|e| format!("cannot start connecting: {e}"))?;
             match secret {
                 Secret::Password { psk, .. } => *psk,
-                Secret::Open => None,
+                Secret::Open | Secret::Login(_) => None,
             }
         }
     };
@@ -347,6 +418,7 @@ fn join(link: &Link, bss: &Bss, secret: &Secret) -> Result<Session, String> {
         ap: bss.bssid,
         group_cipher: group,
         supplicant: None,
+        server: None,
     };
     // Association result.
     let end = Instant::now() + Duration::from_secs(15);
@@ -368,6 +440,16 @@ fn join(link: &Link, bss: &Bss, secret: &Secret) -> Result<Session, String> {
             _ => {}
         }
     }
+    let pmk = match secret {
+        Secret::Login(l) => {
+            let r = enterprise_login(&mut s, link, l);
+            if r.is_err() {
+                let _ = s.nl.disconnect(link.index);
+            }
+            Some(r?)
+        }
+        _ => pmk,
+    };
     let Some(pmk) = pmk else { return Ok(s) };
     let mut supplicant = Supplicant::new(pmk, s.ap, our_mac, ie.unwrap_or_default(), random32(), bss.akm());
     if s.ap == bss.bssid {
@@ -418,6 +500,20 @@ pub fn choose<'a>(found: &'a [Bss], saved: &'a [Saved], want: Option<&[u8]>) -> 
     let usable = |b: &'a Bss| saved.iter().find(|s| s.ssid == b.ssid && s.secret.fits(b)).map(|s| (b, &s.secret));
     let strongest = |only: Option<&[u8]>| found.iter().filter(|b| only.is_none_or(|w| b.ssid == w)).filter_map(usable).max_by_key(|(b, _)| b.signal);
     want.and_then(|w| strongest(Some(w))).or_else(|| strongest(None))
+}
+
+/// After the first login: from now on only this server gets the password.
+fn remember_server(ssid: &[u8], hash: &[u8; 32], name: &str) {
+    let mut list = load_networks();
+    let Some(Saved { secret: Secret::Login(l), .. }) = list.iter_mut().find(|s| s.ssid == ssid) else { return };
+    if l.server.is_some() {
+        return;
+    }
+    l.server = Some(*hash);
+    log(&format!("{}: remembering the login server \"{name}\"", ssid_text(ssid)));
+    if let Err(e) = save_networks(&list) {
+        log(&format!("cannot remember the login server: {e}"));
+    }
 }
 
 pub fn manage(link: &Link, stop: &AtomicBool) {
@@ -503,6 +599,9 @@ pub fn manage(link: &Link, stop: &AtomicBool) {
             }
         };
         log(&format!("{}: connected to {}", link.name, ssid_text(&bss.ssid)));
+        if let Some((hash, name)) = &session.server {
+            remember_server(&bss.ssid, hash, name);
+        }
         let mut extra = vec![("type", "wifi".to_string()), ("ssid", ssid_text(&bss.ssid)), ("ssid_hex", hex(&bss.ssid)), ("signal", format!("{} dBm", bss.signal)), ("bssid", crate::rtnl::mac_text(&bss.bssid))];
         extra.extend(request.iter().cloned());
         let conn_stop = Arc::new(AtomicBool::new(false));
@@ -586,7 +685,11 @@ mod tests {
         assert_eq!((b.ssid.as_slice(), b.signal, k), (&b"cafe"[..], -40, &Secret::Open), "strongest usable");
         let (b, k) = choose(&found, &saved, Some(b"home")).unwrap();
         assert_eq!((b.ssid.as_slice(), b.signal, k), (&b"home"[..], -60, &key(1)), "asked for, strongest access point of it");
-        assert!(choose(&found[3..], &saved, None).is_none(), "enterprise is not usable");
+        assert!(choose(&found[3..], &saved, None).is_none(), "a password alone is not enough for enterprise");
+        let user = Secret::Login(Login { user: "ann".into(), password: "p w".into(), server: Some([3; 32]), pap: true });
+        let work = [Saved { ssid: b"work".to_vec(), secret: user }];
+        assert!(choose(&found, &work, None).is_some());
+        assert_eq!(parse_networks(&format_networks(&work)), work);
         assert!(choose(&found, &[], None).is_none());
         // A key made from the password is not enough for WPA3.
         let wpa3 = [bss("home", -50, Security::Wpa3)];

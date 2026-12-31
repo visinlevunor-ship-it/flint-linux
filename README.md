@@ -110,8 +110,8 @@ suspend                           # and /sbin/poweroff, /sbin/reboot: no root ne
 
 - **Closing the lid suspends**, unless an external monitor is connected. Set `lid=ignore` in
   `/etc/flint/power` to turn that off.
-- **The clock is set from the network** at boot and every 6 hours (SNTP). The servers are in
-  `/etc/flint/time`.
+- **The clock is set from the network** at boot and every 6 hours, from servers that
+  prove who they are (NTS). They are listed in `/etc/flint/time`.
 - **Screen brightness:** the `video` group (the `flint` user is in it) may set the
   backlight, so `pkg install brightnessctl` works without root.
 - **USB sticks and SD cards are mounted** at `/media/LABEL` when plugged in. Run
@@ -136,8 +136,8 @@ To boot without saving anything to the stick, pick **Flint Linux Live** in the b
 | **Boot** | `flint-boot` (UEFI loader with a menu) · `init` (PID 1, supervises services) · `modload`/`devd` (drivers, hotplug) |
 | **Shell & tools** | `sh` (job control, history, Tab, Ctrl-R, `trap`, aliases, `set -euo pipefail`, arrays, `[[ ]]`) · `ls cat grep sed awk find vi less` and more (`flint --list`) |
 | **Users** | `login` · `su` · `passwd` (PBKDF2 password hashes) · `flint-chkpwd` (for screen lockers) |
-| **Network** | `netd` (DHCP, Wi-Fi, WPA2) · `net` · `ping` · `fetch` (HTTP/HTTPS) |
-| **System** | `pkg` · `flint-install` · `flint-update` · `flint-setup` · `powerd` (lid, suspend) · `loginctl` · `timesync` (SNTP) · `xdg-open` · `gzip` |
+| **Network** | `netd` (DHCP, IPv6, Wi-Fi with WPA2, WPA3 and enterprise logins) · `net` · `ping` · `fetch` (HTTP/HTTPS) |
+| **System** | `pkg` · `flint-install` · `flint-update` · `flint-setup` · `powerd` (lid, suspend) · `loginctl` · `timesync` (NTS, SNTP) · `xdg-open` · `gzip` |
 | **Crypto** | SHA-2, HMAC, PBKDF2, AES-GCM (AES-NI), X25519, Ed25519, HKDF, TLS 1.3, all in pure Rust |
 | **C library** | `flint-libc`: start-up, malloc, files, threads, signals, processes, sockets, DNS, math, unwinder |
 | **glibc programs** | `flint-glibc`: a dynamic loader and `libc.so.6` in one, on flint-libc, so binaries built for glibc (Firefox, Java, Minecraft) run |
@@ -147,8 +147,6 @@ To boot without saving anything to the stick, pick **Flint Linux Live** in the b
 **1.1, early development.** Flint is tested in QEMU, and reports from real hardware are very welcome.
 
 Not there yet:
-- Enterprise Wi-Fi.
-- Authenticated time (NTS): the clock is set with plain SNTP.
 - NVIDIA graphics beyond the basic framebuffer.
 - Programs built for glibc: Firefox, Java, Qt programs (Prism Launcher) and Mesa's OpenGL
   run. Missing functions stop the program with a message naming them.
