@@ -88,7 +88,10 @@ jobs:
           image/build-disk.sh --live
           image/build-disk.sh --persistent
       - name: Allow KVM
-        run: sudo chmod 666 /dev/kvm
+        # QEMU's network announces an IPv6 DNS server only if the machine it runs on has one.
+        run: |
+          sudo chmod 666 /dev/kvm
+          echo "nameserver ::1" | sudo tee -a /etc/resolv.conf
       - name: Test a session over the serial console
         run: KERNEL=$(ls build/linux/kernel/boot/vmlinuz-*) ACCEL=-enable-kvm tests/qemu/session.py
       - name: Join WPA2 and WPA3 networks

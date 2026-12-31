@@ -107,7 +107,8 @@ try:
     report("cat /run/flint/boot-stages", r"services start", 24)
     stages = list(dict.fromkeys(re.findall(r"\n(\d+\.\d\d [^\n]+)", serial())))
     note = f"ready for login {seconds} s after the kernel started; " + ", ".join(stages)
-    if seconds >= 2 * SLOW:
+    # The first boot of a persistent image also makes and formats the data partition, once.
+    if seconds >= (10 if opt.mark == "write" else 2) * SLOW:
         raise AssertionError(note)
     print(f"ok   {note}", flush=True)
     if os.environ.get("GITHUB_ACTIONS"):

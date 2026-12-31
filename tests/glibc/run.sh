@@ -26,8 +26,12 @@ for name in "$@"; do
     cc $flags -o "$WORK/real" "$src" -lm -lresolv 2> "$WORK/cc" || { cat "$WORK/cc"; bad=1; echo "FAIL $name (does not compile)"; continue; }
     # shellcheck disable=SC2086
     cc $flags -o "$WORK/flint" "$src" -lm -lresolv -Wl,--dynamic-linker="$LD" 2>/dev/null
-    (cd "$WORK" && timeout 60 ./real > real.out 2>&1; echo "exit $?" >> real.out)
-    (cd "$WORK" && timeout 60 ./flint > flint.out 2>&1; echo "exit $?" >> flint.out)
+    code=0
+    (cd "$WORK" && timeout 60 ./real > real.out 2>&1) || code=$?
+    echo "exit $code" >> "$WORK/real.out"
+    code=0
+    (cd "$WORK" && timeout 60 ./flint > flint.out 2>&1) || code=$?
+    echo "exit $code" >> "$WORK/flint.out"
     if $compare "$WORK/real.out" "$WORK/flint.out" > "$WORK/diff"; then
         echo "ok   $name ($(wc -l < "$WORK/real.out") lines the same)"
     else
