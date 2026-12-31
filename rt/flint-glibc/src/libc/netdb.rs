@@ -616,7 +616,7 @@ pub unsafe extern "C" fn freeifaddrs(p: *mut IfAddrs) {
 
 // --- services and protocols ------------------------------------------------------------------------
 
-const SERVICES: &[(&[u8], u16, &[u8])] = &[
+pub const SERVICES: &[(&[u8], u16, &[u8])] = &[
     (b"ftp", 21, b"tcp"),
     (b"ssh", 22, b"tcp"),
     (b"telnet", 23, b"tcp"),
@@ -636,7 +636,7 @@ const SERVICES: &[(&[u8], u16, &[u8])] = &[
     (b"socks", 1080, b"tcp"),
     (b"mdns", 5353, b"udp"),
 ];
-const PROTOCOLS: &[(&[u8], c_int)] = &[
+pub const PROTOCOLS: &[(&[u8], c_int)] = &[
     (b"ip", 0),
     (b"icmp", 1),
     (b"igmp", 2),
@@ -648,192 +648,6 @@ const PROTOCOLS: &[(&[u8], c_int)] = &[
     (b"udplite", 136),
     (b"raw", 255),
 ];
-
-/// (name, port, proto) entries from /etc/services, or the built-in table.
-unsafe fn services() -> Vec<(Vec<u8>, u16, Vec<u8>)> {
-    let mut buf = alloc::vec![0u8; 1 << 18];
-    let n = fl::resolve::read_file(b"/etc/services\0", &mut buf);
-    let mut v = Vec::new();
-    for line in buf[..n].split(|&c| c == b'\n') {
-        let line = line.split(|&c| c == b'#').next().unwrap_or(b"");
-        let mut w = line.split(|c| c.is_ascii_whitespace()).filter(|w| !w.is_empty());
-        let (Some(name), Some(pp)) = (w.next(), w.next()) else { continue };
-        let mut it = pp.splitn(2, |&c| c == b'/');
-        let (Some(port), Some(proto)) = (it.next(), it.next()) else { continue };
-        let Ok(port) = core::str::from_utf8(port).unwrap_or("x").parse::<u16>() else { continue };
-        v.push((name.to_vec(), port, proto.to_vec()));
-        for alias in w {
-            v.push((alias.to_vec(), port, proto.to_vec()));
-        }
-    }
-    if v.is_empty() {
-        v = SERVICES.iter().map(|&(a, b, c)| (a.to_vec(), b, c.to_vec())).collect();
-    }
-    v
-}
-
-#[repr(C)]
-pub struct Servent {
-    name: *mut c_char,
-    aliases: *mut *mut c_char,
-    port: c_int,
-    proto: *mut c_char,
-}
-
-unsafe fn fill_servent(e: &(Vec<u8>, u16, Vec<u8>), s: *mut Servent, buf: *mut c_char, len: size_t) -> c_int {
-    let need = 8 + e.0.len() + 1 + e.2.len() + 1 + 8;
-    if need > len {
-        return 34;
-    }
-    let al = ((buf as usize + 7) & !7) as *mut *mut c_char;
-    *al = ptr::null_mut();
-    let mut p = (al as *mut u8).add(8);
-    if p.add(e.0.len() + e.2.len() + 2) > buf.add(len) {
-        return 34;
-    }
-    (*s).name = p;
-    ptr::copy_nonoverlapping(e.0.as_ptr(), p, e.0.len());
-    *p.add(e.0.len()) = 0;
-    p = p.add(e.0.len() + 1);
-    (*s).proto = p;
-    ptr::copy_nonoverlapping(e.2.as_ptr(), p, e.2.len());
-    *p.add(e.2.len()) = 0;
-    (*s).aliases = al;
-    (*s).port = (e.1.to_be()) as c_int;
-    0
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn getservbyname_r(name: *const c_char, proto: *const c_char, s: *mut Servent, buf: *mut c_char, len: size_t, r: *mut *mut Servent) -> c_int {
-    *r = ptr::null_mut();
-    let n = fl::mem::cstr(name);
-    let pr: Option<&[u8]> = if proto.is_null() { None } else { Some(fl::mem::cstr(proto)) };
-    for e in services() {
-        if e.0 == n && pr.map_or(true, |p| p == &e.2[..]) {
-            let x = fill_servent(&e, s, buf, len);
-            if x == 0 {
-                *r = s;
-            }
-            return x;
-        }
-    }
-    0
-}
-#[no_mangle]
-pub unsafe extern "C" fn getservbyport_r(port: c_int, proto: *const c_char, s: *mut Servent, buf: *mut c_char, len: size_t, r: *mut *mut Servent) -> c_int {
-    *r = ptr::null_mut();
-    let port = u16::from_be(port as u16);
-    let pr: Option<&[u8]> = if proto.is_null() { None } else { Some(fl::mem::cstr(proto)) };
-    for e in services() {
-        if e.1 == port && pr.map_or(true, |p| p == &e.2[..]) {
-            let x = fill_servent(&e, s, buf, len);
-            if x == 0 {
-                *r = s;
-            }
-            return x;
-        }
-    }
-    0
-}
-
-static mut SERV: Servent = Servent { name: ptr::null_mut(), aliases: ptr::null_mut(), port: 0, proto: ptr::null_mut() };
-static mut SERV_BUF: [u8; 512] = [0; 512];
-
-#[no_mangle]
-pub unsafe extern "C" fn getservbyname(name: *const c_char, proto: *const c_char) -> *mut Servent {
-    let mut r = ptr::null_mut();
-    getservbyname_r(name, proto, ptr::addr_of_mut!(SERV), ptr::addr_of_mut!(SERV_BUF) as *mut c_char, 512, &mut r);
-    r
-}
-#[no_mangle]
-pub unsafe extern "C" fn getservbyport(port: c_int, proto: *const c_char) -> *mut Servent {
-    let mut r = ptr::null_mut();
-    getservbyport_r(port, proto, ptr::addr_of_mut!(SERV), ptr::addr_of_mut!(SERV_BUF) as *mut c_char, 512, &mut r);
-    r
-}
-#[no_mangle]
-pub extern "C" fn setservent(_stay: c_int) {}
-#[no_mangle]
-pub extern "C" fn endservent() {}
-
-#[repr(C)]
-pub struct Protoent {
-    name: *mut c_char,
-    aliases: *mut *mut c_char,
-    proto: c_int,
-}
-
-unsafe fn protocols() -> Vec<(Vec<u8>, c_int)> {
-    let mut buf = alloc::vec![0u8; 1 << 14];
-    let n = fl::resolve::read_file(b"/etc/protocols\0", &mut buf);
-    let mut v = Vec::new();
-    for line in buf[..n].split(|&c| c == b'\n') {
-        let line = line.split(|&c| c == b'#').next().unwrap_or(b"");
-        let mut w = line.split(|c| c.is_ascii_whitespace()).filter(|w| !w.is_empty());
-        let (Some(name), Some(num)) = (w.next(), w.next()) else { continue };
-        let Ok(num) = core::str::from_utf8(num).unwrap_or("x").parse::<c_int>() else { continue };
-        v.push((name.to_vec(), num));
-        for a in w {
-            v.push((a.to_vec(), num));
-        }
-    }
-    if v.is_empty() {
-        v = PROTOCOLS.iter().map(|&(a, b)| (a.to_vec(), b)).collect();
-    }
-    v
-}
-
-unsafe fn fill_proto(e: &(Vec<u8>, c_int), p: *mut Protoent, buf: *mut c_char, len: size_t, r: *mut *mut Protoent) -> c_int {
-    let al = ((buf as usize + 7) & !7) as *mut *mut c_char;
-    let s = (al as *mut u8).add(8);
-    if s.add(e.0.len() + 1) > buf.add(len) {
-        return 34;
-    }
-    *al = ptr::null_mut();
-    ptr::copy_nonoverlapping(e.0.as_ptr(), s, e.0.len());
-    *s.add(e.0.len()) = 0;
-    (*p).name = s;
-    (*p).aliases = al;
-    (*p).proto = e.1;
-    *r = p;
-    0
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn getprotobyname_r(name: *const c_char, p: *mut Protoent, buf: *mut c_char, len: size_t, r: *mut *mut Protoent) -> c_int {
-    *r = ptr::null_mut();
-    let n = fl::mem::cstr(name);
-    for e in protocols() {
-        if e.0 == n {
-            return fill_proto(&e, p, buf, len, r);
-        }
-    }
-    0
-}
-#[no_mangle]
-pub unsafe extern "C" fn getprotobynumber_r(num: c_int, p: *mut Protoent, buf: *mut c_char, len: size_t, r: *mut *mut Protoent) -> c_int {
-    *r = ptr::null_mut();
-    for e in protocols() {
-        if e.1 == num {
-            return fill_proto(&e, p, buf, len, r);
-        }
-    }
-    0
-}
-static mut PROTO: Protoent = Protoent { name: ptr::null_mut(), aliases: ptr::null_mut(), proto: 0 };
-static mut PROTO_BUF: [u8; 256] = [0; 256];
-#[no_mangle]
-pub unsafe extern "C" fn getprotobyname(name: *const c_char) -> *mut Protoent {
-    let mut r = ptr::null_mut();
-    getprotobyname_r(name, ptr::addr_of_mut!(PROTO), ptr::addr_of_mut!(PROTO_BUF) as *mut c_char, 256, &mut r);
-    r
-}
-#[no_mangle]
-pub unsafe extern "C" fn getprotobynumber(num: c_int) -> *mut Protoent {
-    let mut r = ptr::null_mut();
-    getprotobynumber_r(num, ptr::addr_of_mut!(PROTO), ptr::addr_of_mut!(PROTO_BUF) as *mut c_char, 256, &mut r);
-    r
-}
 
 // --- hostent --------------------------------------------------------------------------------------
 
@@ -1095,7 +909,7 @@ pub unsafe extern "C" fn getnameinfo(sa: *const u8, salen: u32, host: *mut c_cha
         let mut s: Option<Vec<u8>> = None;
         if flags & NI_NUMERICSERV == 0 {
             let proto: &[u8] = if flags & NI_DGRAM != 0 { b"udp" } else { b"tcp" };
-            s = services().into_iter().find(|e| e.1 == port && e.2 == proto).map(|e| e.0);
+            s = super::db::service_on(port, proto);
         }
         let s = s.unwrap_or_else(|| alloc::format!("{}", port).into_bytes());
         if !copy(serv, servlen, &s) {

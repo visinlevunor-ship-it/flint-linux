@@ -79,49 +79,17 @@ fn num(s: &[u8]) -> Option<u32> {
     s.iter().try_fold(0u32, |a, &c| a.checked_mul(10)?.checked_add((c - b'0') as u32))
 }
 
-// --- /etc/passwd enumeration -------------------------------------------------------------------
-
-static mut PW_ENT: usize = 0;
-
-#[no_mangle]
-pub unsafe extern "C" fn setpwent() {
-    PW_ENT = 0;
-}
-#[no_mangle]
-pub unsafe extern "C" fn endpwent() {
-    PW_ENT = 0;
-}
-#[no_mangle]
-pub unsafe extern "C" fn getpwent() -> *mut Passwd {
-    let data = read(b"/etc/passwd\0");
-    let lines: Vec<&[u8]> = data.split(|&c| c == b'\n').filter(|l| l.splitn(7, |&c| c == b':').count() == 7).collect();
-    while PW_ENT < lines.len() {
-        let l = lines[PW_ENT];
-        PW_ENT += 1;
-        let name = l.split(|&c| c == b':').next().unwrap_or(b"");
-        let mut n: Vec<u8> = name.to_vec();
-        n.push(0);
-        let r = getpwnam(n.as_ptr());
-        if !r.is_null() {
-            return r;
-        }
-    }
-    ptr::null_mut()
-}
-
 // --- /etc/group --------------------------------------------------------------------------------
 
 enum Key<'a> {
     Gid(u32),
     Name(&'a [u8]),
-    Index(usize),
 }
 
 /// Fill `gr` from the matching line, its strings and member list in `buf`.
 unsafe fn group_lookup(key: Key, gr: *mut Group, buf: *mut c_char, buflen: size_t, result: *mut *mut Group) -> c_int {
     *result = ptr::null_mut();
     let data = read(b"/etc/group\0");
-    let mut idx = 0;
     for line in data.split(|&c| c == b'\n') {
         let f: Vec<&[u8]> = line.splitn(4, |&c| c == b':').collect();
         if f.len() != 4 {
@@ -131,10 +99,6 @@ unsafe fn group_lookup(key: Key, gr: *mut Group, buf: *mut c_char, buflen: size_
         let hit = match key {
             Key::Gid(g) => g == gid,
             Key::Name(n) => n == f[0],
-            Key::Index(i) => {
-                idx += 1;
-                i + 1 == idx
-            }
         };
         if !hit {
             continue;
@@ -182,8 +146,6 @@ pub unsafe extern "C" fn getgrnam_r(name: *const c_char, gr: *mut Group, buf: *m
 
 static mut GR: Group = Group { name: ptr::null_mut(), passwd: ptr::null_mut(), gid: 0, mem: ptr::null_mut() };
 static mut GR_BUF: [u8; 4096] = [0; 4096];
-static mut GR_ENT: usize = 0;
-
 unsafe fn group_static(key: Key) -> *mut Group {
     let mut r = ptr::null_mut();
     let e = group_lookup(key, ptr::addr_of_mut!(GR), ptr::addr_of_mut!(GR_BUF) as *mut c_char, 4096, &mut r);
@@ -200,21 +162,6 @@ pub unsafe extern "C" fn getgrgid(gid: u32) -> *mut Group {
 pub unsafe extern "C" fn getgrnam(name: *const c_char) -> *mut Group {
     group_static(Key::Name(fl::mem::cstr(name)))
 }
-#[no_mangle]
-pub unsafe extern "C" fn setgrent() {
-    GR_ENT = 0;
-}
-#[no_mangle]
-pub unsafe extern "C" fn endgrent() {
-    GR_ENT = 0;
-}
-#[no_mangle]
-pub unsafe extern "C" fn getgrent() -> *mut Group {
-    let r = group_static(Key::Index(GR_ENT));
-    GR_ENT += 1;
-    r
-}
-
 /// The groups `user` belongs to: `group` first, then every /etc/group line listing the user.
 unsafe fn groups_of(user: &[u8], group: u32) -> Vec<u32> {
     let mut out = alloc::vec![group];

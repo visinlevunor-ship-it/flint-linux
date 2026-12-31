@@ -118,43 +118,6 @@ pub unsafe extern "C" fn getloadavg(out: *mut f64, n: c_int) -> c_int {
 
 // --- utmpx: Flint keeps no login records ------------------------------------------------------
 
-#[no_mangle]
-pub extern "C" fn setutxent() {}
-#[no_mangle]
-pub extern "C" fn endutxent() {}
-#[no_mangle]
-pub extern "C" fn getutxent() -> *mut c_void {
-    ptr::null_mut()
-}
-#[no_mangle]
-pub extern "C" fn getutxid(_u: *const c_void) -> *mut c_void {
-    ptr::null_mut()
-}
-#[no_mangle]
-pub extern "C" fn getutxline(_u: *const c_void) -> *mut c_void {
-    ptr::null_mut()
-}
-#[no_mangle]
-pub extern "C" fn pututxline(_u: *const c_void) -> *mut c_void {
-    ptr::null_mut()
-}
-#[no_mangle]
-pub extern "C" fn setutent() {}
-#[no_mangle]
-pub extern "C" fn endutent() {}
-#[no_mangle]
-pub extern "C" fn getutent() -> *mut c_void {
-    ptr::null_mut()
-}
-#[no_mangle]
-pub extern "C" fn utmpname(_f: *const c_char) -> c_int {
-    0
-}
-#[no_mangle]
-pub extern "C" fn utmpxname(_f: *const c_char) -> c_int {
-    0
-}
-
 // --- hsearch ------------------------------------------------------------------------------------
 
 #[repr(C)]

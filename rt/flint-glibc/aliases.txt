@@ -281,6 +281,7 @@ ctanhf32x ctanh
 ctanhf64 ctanh
 ctanhf64x ctanhl
 dremf remainderf
+endutxent endutent
 erfcf32 erfcf
 erfcf32x erfc
 erfcf64 erfc
@@ -428,6 +429,10 @@ getpayloadf32 getpayloadf
 getpayloadf32x getpayload
 getpayloadf64 getpayload
 getpayloadf64x getpayloadl
+getutmpx getutmp
+getutxent getutent
+getutxid getutid
+getutxline getutline
 hypotf32 hypotf
 hypotf32x hypot
 hypotf64 hypot
@@ -531,6 +536,7 @@ powf32x pow
 powf64 pow
 powf64x powl
 preadv64v2 preadv2
+pututxline pututline
 pwritev64v2 pwritev2
 remainderf32 remainderf
 remainderf32x drem
@@ -568,6 +574,7 @@ setpayloadsigf32 setpayloadsigf
 setpayloadsigf32x setpayloadsig
 setpayloadsigf64 setpayloadsig
 setpayloadsigf64x setpayloadsigl
+setutxent setutent
 sincosf32 sincosf
 sincosf32x sincos
 sincosf64 sincos
@@ -627,6 +634,8 @@ ufromfpxf32 ufromfpxf
 ufromfpxf32x ufromfpx
 ufromfpxf64 ufromfpx
 ufromfpxf64x ufromfpxl
+updwtmpx updwtmp
+utmpxname utmpname
 wcswcs wcsstr
 y0f32 y0f
 y0f32x y0
