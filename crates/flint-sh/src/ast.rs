@@ -53,4 +53,18 @@ pub enum Command {
     Case { word: Word, arms: Vec<(Vec<Word>, Command)> },
     FuncDef { name: String, body: Rc<Command> },
     Redirected(Box<Command>, Vec<Redir>),
+    /// `[[ ... ]]`
+    Cond(Cond),
+}
+
+/// The expression inside `[[ ]]`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cond {
+    Or(Box<Cond>, Box<Cond>),
+    And(Box<Cond>, Box<Cond>),
+    Not(Box<Cond>),
+    Unary(String, Word),
+    Binary(Word, String, Word),
+    /// a lone word: true when it is not empty
+    Word(Word),
 }

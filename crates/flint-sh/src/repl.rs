@@ -3,7 +3,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::lineedit::{Completions, Edit, LineEditor};
-use crate::parser::{parse, ParseError};
+use crate::builtins;
+use crate::parser::{parse_with, ParseError};
 use crate::shell::{Flow, Shell};
 use crate::util::{errln, write_fd};
 
@@ -118,6 +119,18 @@ fn read_line() -> Read {
     }
 }
 
+/// What an interactive shell does with Ctrl-C when there is no trap for it.
+pub fn catch_sigint() {
+    // SAFETY: the handler only sets an atomic flag.
+    unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = on_sigint as *const () as usize;
+        sa.sa_flags = 0; // no SA_RESTART: a SIGINT must interrupt the prompt's read
+        libc::sigemptyset(&mut sa.sa_mask);
+        libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
+    }
+}
+
 fn init_job_control(sh: &mut Shell) {
     // SAFETY: standard job-control setup for an interactive shell.
     unsafe {
@@ -130,11 +143,7 @@ fn init_job_control(sh: &mut Shell) {
             libc::kill(0, libc::SIGTTIN);
             tries += 1;
         }
-        let mut sa: libc::sigaction = std::mem::zeroed();
-        sa.sa_sigaction = on_sigint as *const () as usize;
-        sa.sa_flags = 0; // no SA_RESTART: a SIGINT must interrupt the prompt's read
-        libc::sigemptyset(&mut sa.sa_mask);
-        libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
+        catch_sigint();
         for sig in [libc::SIGQUIT, libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU] {
             libc::signal(sig, libc::SIG_IGN);
         }
@@ -261,6 +270,10 @@ fn interactive_loop(sh: &mut Shell) -> i32 {
     loop {
         sh.reap_jobs();
         sh.notify_jobs();
+        sh.run_traps();
+        if let Some(Flow::Exit(n)) = sh.flow {
+            return n;
+        }
         let prompt = sh.prompt(if buf.is_empty() { "PS1" } else { "PS2" });
         let input = match editor.as_mut() {
             Some(ed) => {
@@ -304,7 +317,7 @@ fn interactive_loop(sh: &mut Shell) -> i32 {
             buf.clear();
             continue;
         }
-        let parsed = parse(&buf);
+        let parsed = parse_with(&buf, &sh.aliases);
         if !matches!(parsed, Err(ParseError::Incomplete)) {
             // A whole command (all its lines) goes into the history.
             if let Some(ed) = editor.as_mut() {
@@ -344,9 +357,10 @@ pub fn main(args: Vec<String>) -> i32 {
     let argv0 = args.first().cloned().unwrap_or_else(|| "sh".into());
     let login = argv0.rsplit('/').next().unwrap_or("").starts_with('-');
 
+    let mut options: Vec<(String, bool)> = Vec::new();
     let (mut command_mode, mut force_interactive, mut read_stdin) = (false, false, false);
     let mut i = 1;
-    while i < args.len() && args[i].starts_with('-') && args[i] != "-" {
+    while i < args.len() && args[i].starts_with(['-', '+']) && args[i] != "-" && args[i] != "+" {
         match args[i].as_str() {
             "--" => {
                 i += 1;
@@ -361,8 +375,14 @@ pub fn main(args: Vec<String>) -> i32 {
                 return 0;
             }
             flags => {
+                let on = flags.starts_with('-');
                 for ch in flags[1..].chars() {
                     match ch {
+                        'e' | 'u' | 'x' => options.push((ch.to_string(), on)),
+                        'o' => {
+                            i += 1;
+                            options.push((args.get(i).cloned().unwrap_or_default(), on));
+                        }
                         'c' => command_mode = true,
                         'i' => force_interactive = true,
                         's' => read_stdin = true,
@@ -400,6 +420,16 @@ pub fn main(args: Vec<String>) -> i32 {
     }
 
     let mut sh = Shell::new(name, positional);
+    for (name, on) in options {
+        let known = match name.as_str() {
+            "e" | "u" | "x" => builtins::set_flag(&mut sh, name.chars().next().unwrap_or(' '), on),
+            _ => builtins::set_option(&mut sh, &name, on),
+        };
+        if !known {
+            write_fd(2, format!("sh: {name}: invalid option name\n").as_bytes());
+            return 2;
+        }
+    }
     // SAFETY: plain libc query.
     let tty = unsafe { libc::isatty(0) == 1 };
     let interactive = force_interactive || (command.is_none() && script.is_none() && tty);
@@ -427,7 +457,8 @@ pub fn main(args: Vec<String>) -> i32 {
             }
         }
     } else if interactive {
-        return interactive_loop(&mut sh);
+        let status = interactive_loop(&mut sh);
+        return sh.run_exit_trap(status);
     } else {
         let mut text = String::new();
         let mut bytes = Vec::new();
@@ -446,7 +477,7 @@ pub fn main(args: Vec<String>) -> i32 {
         text.push_str(&String::from_utf8_lossy(&bytes));
         sh.run_source(&text);
     }
-    sh.exit_code()
+    sh.finish()
 }
 
 #[cfg(test)]

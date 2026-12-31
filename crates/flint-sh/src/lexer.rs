@@ -22,6 +22,22 @@ pub enum Tok {
     /// `<<` or `<<-`; the body is in `Lexed::heredocs[idx]`
     HereDoc { strip: bool, quoted: bool, idx: usize },
     Newline,
+    /// Everything between `[[` and `]]`, where `<`, `(`, `&&` ... mean other things
+    Cond(Vec<CondTok>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CondTok {
+    Word(String),
+    /// `&&`, `||`, `(`, `)`, `<` or `>`
+    Op(&'static str),
+}
+
+/// `NAME=`, `NAME+=`: what may come before the `(` of an array.
+fn is_array_start(raw: &str) -> bool {
+    let Some(name) = raw.strip_suffix('=') else { return false };
+    let name = name.strip_suffix('+').unwrap_or(name);
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 #[derive(Debug, PartialEq)]
@@ -131,7 +147,13 @@ impl Lexer {
                     }
                 }
                 _ => {
+                    let command_position = self.at_command_position();
                     let w = self.read_word()?;
+                    if w == "[[" && command_position {
+                        let c = self.lex_cond()?;
+                        self.toks.push(Tok::Cond(c));
+                        continue;
+                    }
                     let all_digits = !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit());
                     if all_digits && matches!(self.at(0), Some('<' | '>')) {
                         match w.parse::<i32>() {
@@ -145,6 +167,74 @@ impl Lexer {
             }
         }
         Ok(())
+    }
+
+    /// Can the next word be the name of a command?
+    fn at_command_position(&self) -> bool {
+        match self.toks.last() {
+            None => true,
+            Some(Tok::Word(w)) => matches!(w.as_str(), "if" | "elif" | "then" | "else" | "while" | "until" | "do" | "!" | "{"),
+            Some(t) => matches!(t, Tok::Newline | Tok::Semi | Tok::Amp | Tok::AndIf | Tok::OrIf | Tok::Pipe | Tok::LParen | Tok::RParen | Tok::DSemi),
+        }
+    }
+
+    /// The inside of `[[ ... ]]`, up to and including the `]]`.
+    fn lex_cond(&mut self) -> Result<Vec<CondTok>, LexError> {
+        let mut out = Vec::new();
+        loop {
+            let Some(ch) = self.at(0) else { return Err(LexError::Incomplete) };
+            if matches!(ch, ' ' | '\t' | '\n') {
+                self.i += 1;
+                continue;
+            }
+            if out.last() == Some(&CondTok::Word("=~".into())) {
+                out.push(CondTok::Word(self.read_regex_word()?));
+                continue;
+            }
+            let op = match (ch, self.at(1)) {
+                ('&', Some('&')) => "&&",
+                ('|', Some('|')) => "||",
+                ('(', _) => "(",
+                (')', _) => ")",
+                ('<', _) => "<",
+                ('>', _) => ">",
+                ('&' | '|' | ';', _) => return Err(LexError::Syntax(format!("unexpected '{ch}' inside [[ ]]"))),
+                _ => {
+                    let w = self.read_word()?;
+                    if w == "]]" {
+                        return Ok(out);
+                    }
+                    out.push(CondTok::Word(w));
+                    continue;
+                }
+            };
+            self.i += op.len();
+            out.push(CondTok::Op(op));
+        }
+    }
+
+    /// The pattern after `=~`: `(`, `)` and `|` belong to it; it ends at white space outside
+    /// parentheses.
+    fn read_regex_word(&mut self) -> Result<String, LexError> {
+        let mut raw = String::new();
+        let mut depth = 0usize;
+        while let Some(ch) = self.at(0) {
+            match ch {
+                ' ' | '\t' | '\n' if depth == 0 => break,
+                ')' if depth == 0 => break,
+                '(' | ')' | '|' | '&' | ';' | '<' | '>' | ' ' | '\t' | '\n' => {
+                    match ch {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        _ => {}
+                    }
+                    raw.push(ch);
+                    self.i += 1;
+                }
+                _ => raw.push_str(&self.read_word()?),
+            }
+        }
+        Ok(raw)
     }
 
     fn lex_less(&mut self) -> Result<(), LexError> {
@@ -217,6 +307,10 @@ impl Lexer {
     fn read_word(&mut self) -> Result<String, LexError> {
         let mut raw = String::new();
         while let Some(ch) = self.at(0) {
+            if ch == '(' && is_array_start(&raw) {
+                self.scan_balanced(&mut raw, '(', ')')?;
+                continue;
+            }
             if matches!(ch, ' ' | '\t' | '\n' | '|' | '&' | ';' | '(' | ')' | '<' | '>') {
                 break;
             }

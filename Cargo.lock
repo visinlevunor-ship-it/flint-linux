@@ -170,6 +170,7 @@ name = "flint-sh"
 version = "0.1.0"
 dependencies = [
  "flint-auth",
+ "flint-box",
  "flint-core",
  "libc",
 ]

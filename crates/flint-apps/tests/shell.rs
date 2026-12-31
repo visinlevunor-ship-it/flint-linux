@@ -295,8 +295,8 @@ fn errors_and_exit_codes() {
     assert!(o.stderr.contains("division by zero"), "{}", o.stderr);
     let o = sh("shift 5; echo $?");
     assert_eq!(o.stdout, "1\n");
-    let o = sh("trap '' INT; echo $?");
-    assert_eq!(o.stdout, "1\n", "trap is not supported yet and says so");
+    let o = sh("trap 'echo x' NOSUCH; echo $?");
+    assert_eq!(o.stdout, "1\n");
 }
 
 #[test]
@@ -342,4 +342,106 @@ fn tricky_but_common() {
     check("cat <<EOF | tr a-z A-Z\nshout\nEOF\n", "SHOUT\n");
     check("echo ${PATH:+has_path}", "has_path\n");
     check("x=a; y=b; echo \"$x$y\" ${x}${y} \"${x}_$y\"", "ab ab a_b\n");
+}
+
+#[test]
+fn errexit() {
+    let ends = |script: &str, out: &str, code: i32| {
+        let o = sh(script);
+        assert_eq!((o.stdout.as_str(), o.code), (out, code), "script: {script}\nstderr: {}", o.stderr);
+    };
+    ends("set -e; echo a; false; echo b", "a\n", 1);
+    ends("set -e; (exit 3); echo b", "", 3);
+    ends("set -e; x=$(false); echo b", "", 1);
+    ends("set -e; f() { false; echo in; }; f; echo b", "", 1);
+    ends("set -e; true | false; echo b", "", 1);
+    // failures that are being tested do not count
+    ends("set -e; if false; then :; fi; false || echo or; ! true; false && true; echo end", "or\nend\n", 0);
+    ends("set -e; f() { false; echo in; }; if f; then echo yes; fi; f || :; echo end", "in\nyes\nin\nend\n", 0);
+    ends("set -e; while false; do :; done; until true; do :; done; echo end", "end\n", 0);
+    ends("set -e; true && false; echo b", "", 1);
+    ends("set -e; set +e; false; echo b", "b\n", 0);
+    ends("set -e; false | true; echo ok; set -o pipefail; false | true; echo b", "ok\n", 1);
+    let o = run_args(Path::new("/"), &["-ec", "false; echo b"], None);
+    assert_eq!((o.stdout.as_str(), o.code), ("", 1));
+}
+
+#[test]
+fn nounset_and_xtrace() {
+    let o = sh("set -u; echo ${x:-d}; echo $x; echo after");
+    assert_eq!((o.stdout.as_str(), o.code), ("d\n", 1));
+    assert!(o.stderr.contains("x: parameter not set"), "{}", o.stderr);
+    check("set -u; set --; for a in \"$@\"; do echo $a; done; echo $#", "0\n");
+    let o = sh("set -x; a='1 2'; echo \"$a\" b");
+    assert_eq!((o.stdout.as_str(), o.stderr.as_str()), ("1 2 b\n", "+ a=1 2\n+ echo '1 2' b\n"));
+    check("set -eu; echo $-", "eu\n");
+}
+
+#[test]
+fn traps() {
+    check("trap 'echo bye' EXIT; echo hi", "hi\nbye\n");
+    let o = sh("trap 'echo bye $?' EXIT; exit 3");
+    assert_eq!((o.stdout.as_str(), o.code), ("bye 3\n", 3));
+    let o = sh("trap 'exit 7' EXIT; exit 3");
+    assert_eq!(o.code, 7);
+    let o = sh("set -e; trap 'echo clean' EXIT; false; echo no");
+    assert_eq!((o.stdout.as_str(), o.code), ("clean\n", 1));
+    check("trap 'echo got' USR1; kill -USR1 $$; echo next", "got\nnext\n");
+    check("trap 'echo got' TERM; (exit 4); kill $$; echo $?", "got\n0\n");
+    check("trap '' TERM; kill $$; echo alive", "alive\n");
+    check("trap 'echo x' USR1; trap - USR1; trap", "");
+    check("trap 'echo x' USR1 EXIT; trap; trap - EXIT", "trap -- 'echo x' EXIT\ntrap -- 'echo x' USR1\n");
+    // a subshell does not inherit the trap, and can have its own
+    check("trap 'echo out' EXIT; (echo in); (trap 'echo sub' EXIT; :); echo $(echo s)", "in\nsub\ns\nout\n");
+    // a trapped signal interrupts wait
+    check("trap 'echo got' USR1; sleep 5 & (sleep 0.3; kill -USR1 $$) & wait $!; wait; echo $?; kill %1 2>/dev/null; :", "got\n138\n");
+}
+
+#[test]
+fn aliases() {
+    let run = |s: &str, want: &str| {
+        let t = Tmp::new();
+        // aliases work from the next thing parsed on, as in other shells
+        let o = t.run(&format!("alias say='echo hi' sp='echo ' x=there echo='echo +'\neval '{s}'"));
+        assert_eq!(o.stdout, want, "{s}\nstderr: {}", o.stderr);
+    };
+    run("say bob", "+ hi bob\n");
+    run("sp x", "+ there\n");
+    run("\\say || command echo no", "no\n");
+    run("true && say; A=1 say", "+ hi\n+ hi\n");
+    run("unalias echo; say x; type say", "hi x\nsay is an alias for echo hi\n");
+    check("alias a='b c'; alias a; alias", "alias a='b c'\nalias a='b c'\n");
+    assert_eq!(sh("alias nope").code, 1);
+}
+
+#[test]
+fn double_brackets() {
+    let yes = ["a == a", "abc == a*", "abc == \"abc\"", "a != b", "-z \"\"", "-n x", "x", "! -e /nope", "-d / && -e /", "a == b || 1 -lt 2",
+        "( a == b || a == a ) && 3 -ge 3", "a < b", "foo123 =~ ^[a-z]+[0-9]+$", "'a b' =~ (a| )b", "a.c =~ a\\.c", "-v PATH", "2+3 -eq 5"];
+    for e in yes {
+        check(&format!("[[ {e} ]]; echo $?"), "0\n");
+    }
+    for e in ["a == b", "abc == \"a*\"", "\"\"", "a > b", "abc =~ ^b", "abc =~ \"a.c\"", "-v NOPE", "! a"] {
+        check(&format!("[[ {e} ]]; echo $?"), "1\n");
+    }
+    check("x='a  b'; [[ $x == 'a  b' ]] && echo same; [[ $unset == '' ]] && echo empty", "same\nempty\n");
+    check("[[ key=val =~ (.*)=(.*) ]]; echo ${BASH_REMATCH[1]} ${BASH_REMATCH[2]}", "key val\n");
+    check("if [[ a == a &&\n b == b ]]; then echo ok; fi", "ok\n");
+    check("echo [[ a ]]", "[[ a ]]\n");
+    assert_eq!(sh("[[ a b ]]").code, 2);
+}
+
+#[test]
+fn arrays() {
+    check("a=(one 'two three' four); echo ${#a[@]} ${a[1]} $a ${a[-1]}", "3 two three one four\n");
+    check("a=(1 '2 3'); for x in \"${a[@]}\"; do echo \"[$x]\"; done", "[1]\n[2 3]\n");
+    check("a=(1 2); a+=(3); a[5]=six; a[1]=two; echo ${a[*]} ${!a[@]}", "1 two 3 six 0 1 2 5\n");
+    check("a=(x y z); unset 'a[1]'; echo ${a[@]} ${#a[@]}; unset a; echo [${a[@]}]", "x z 2\n[]\n");
+    check("a=(); for x in \"${a[@]}\"; do echo no; done; echo ${#a[@]}", "0\n");
+    check("a=([2]=c d [0]=a); echo ${!a[@]} ${a[3]}", "0 2 3 d\n");
+    check("a=(\n  one # first\n  two\n)\ni=0; echo ${a[i+1]} ${#a[1]} ${a[9]:-none}", "two 3 none\n");
+    check("a=(a b c); IFS=,; echo \"${a[*]}\"", "a,b,c\n");
+    check("f() { local a=(in side); echo ${a[@]}; }; a=(out); f; echo ${a[@]}", "in side\nout\n");
+    check("s=ab; s+=cd; echo $s; a=(x); a[0]+=y; echo $a", "abcd\nxy\n");
+    check("set -- p q; a=(\"$@\" $(echo r s)); echo ${#a[@]}", "4\n");
 }

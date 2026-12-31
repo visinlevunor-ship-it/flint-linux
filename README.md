@@ -134,7 +134,7 @@ To boot without saving anything to the stick, pick **Flint Linux Live** in the b
 | | |
 |---|---|
 | **Boot** | `flint-boot` (UEFI loader with a menu) · `init` (PID 1, supervises services) · `modload`/`devd` (drivers, hotplug) |
-| **Shell & tools** | `sh` (job control, history, Tab, Ctrl-R) · `ls cat grep sed awk find vi less` and more (`flint --list`) |
+| **Shell & tools** | `sh` (job control, history, Tab, Ctrl-R, `trap`, aliases, `set -euo pipefail`, arrays, `[[ ]]`) · `ls cat grep sed awk find vi less` and more (`flint --list`) |
 | **Users** | `login` · `su` · `passwd` (PBKDF2 password hashes) · `flint-chkpwd` (for screen lockers) |
 | **Network** | `netd` (DHCP, Wi-Fi, WPA2) · `net` · `ping` · `fetch` (HTTP/HTTPS) |
 | **System** | `pkg` · `flint-install` · `flint-update` · `flint-setup` · `powerd` (lid, suspend) · `loginctl` · `timesync` (SNTP) · `xdg-open` · `gzip` |
@@ -152,7 +152,6 @@ Not there yet:
 - Time zone data: without `/usr/share/zoneinfo` the clock shows UTC.
 - IPv6 address setup.
 - NVIDIA graphics beyond the basic framebuffer.
-- `sh` has no `trap`, aliases, `set -e`, arrays or `[[ ]]`.
 - Secure Boot.
 - Programs built for glibc: Firefox, Java, Qt programs (Prism Launcher) and Mesa's OpenGL
   run. Missing functions stop the program with a message naming them.
