@@ -3,7 +3,7 @@
 #include <ftw.h>
 #include <sys/stat.h>
 static char *seen[100]; static int n, stop = -1, how; static const char *what;
-static int add(const char *p, const struct stat *s, int t, int base, int level) { char b[300]; snprintf(b, 300, "%s type %d base %d level %d size %lld", p, t, base, level, S_ISREG(s->st_mode) ? (long long)s->st_size : -1); seen[n++] = strdup(b); return what && strstr(p, what) ? how : 0; }
+static int add(const char *p, const struct stat *s, int t, int base, int level) { char b[300]; if (!strncmp(p, "/tmp/flint-walk-", 16)) p += 22; snprintf(b, 300, "%s type %d base %d level %d size %lld", p, t, base, level, S_ISREG(s->st_mode) ? (long long)s->st_size : -1); seen[n++] = strdup(b); return what && strstr(p, what) ? how : 0; }
 static int one(const char *p, const struct stat *s, int t) { return add(p, s, t, 0, 0); }
 static int two(const char *p, const struct stat *s, int t, struct FTW *f) { if (stop == 1 && access(p + f->base, F_OK) && t != FTW_SLN && t != FTW_NS && errno != ENOENT) puts("not there"); return add(p, s, t, f->base, f->level); }
 static int cmp(const void *a, const void *b) { return strcmp(*(char **)a, *(char **)b); }

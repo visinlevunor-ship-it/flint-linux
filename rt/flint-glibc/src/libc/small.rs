@@ -533,27 +533,67 @@ pub unsafe extern "C" fn ntp_gettime(o: *mut [i64; 4]) -> c_int {
 
 use super::flt;
 use super::mathx::{Real, X87};
-use super::num::{Class, Num};
+use super::num::{self, Class, Ctx, Fmt, Num};
 
+/// The power of ten that brings a number to between 1 and 10, and the number then. glibc does this
+/// with the format's own arithmetic, whose rounding shows in the last digits, so this does too.
+fn scaled(x: Num, f: &'static Fmt) -> (Num, c_int) {
+    if x.class != Class::Finite {
+        return (x, 0);
+    }
+    let c = &mut Ctx { f, mode: 0, flags: 0 };
+    let small = if f.p == 53 { 307 } else { 4931 };
+    let [one, ten, low] = [0, 1, -small].map(|e| flt::to_num(&flt::Text::Decimal(b"1".to_vec(), e), false, c));
+    let less = |c: &mut Ctx, a: Num, b: Num| num::totalorder(c, b, a) == 0;
+    let (mut x, mut d, mut e, mut p) = (x, Num { neg: false, ..x }, 0, one);
+    if less(c, d, low) {
+        x = num::div(c, x, low);
+        d = num::div(c, d, low);
+        e = -small as c_int;
+    }
+    if less(c, d, one) {
+        loop {
+            p = num::mul(c, p, ten);
+            e -= 1;
+            let t = num::mul(c, d, p);
+            if !less(c, t, one) {
+                break;
+            }
+        }
+        x = num::mul(c, x, p);
+    } else if !less(c, d, ten) {
+        loop {
+            p = num::mul(c, p, ten);
+            e += 1;
+            let t = num::mul(c, p, ten);
+            if less(c, d, t) {
+                break;
+            }
+        }
+        x = num::div(c, x, p);
+    }
+    (x, e)
+}
 /// Digits, where the point goes, and the sign; the C library's oldest number formatting.
-unsafe fn cvt(x: Num, digits: c_int, most: c_int, fixed: bool, point: *mut c_int, sign: *mut c_int) -> Vec<u8> {
-    if !matches!(x.class, Class::Zero | Class::Finite) {
+unsafe fn cvt(x: Num, f: &'static Fmt, digits: c_int, fixed: bool, point: *mut c_int, sign: *mut c_int) -> Vec<u8> {
+    let most = if f.p == 53 { 17 } else { 21 };
+    let finite = matches!(x.class, Class::Zero | Class::Finite);
+    if !fixed {
+        let (y, e) = scaled(x, f);
+        if digits <= 0 {
+            (*point, *sign) = (1 + e, c_int::from(finite && x.neg));
+            return Vec::new();
+        }
+        let d = cvt(y, f, digits.min(most) - 1, true, point, sign);
+        *point += e;
+        return d;
+    }
+    if !finite {
         (*point, *sign) = (0, 0);
         let t = if x.class == Class::Nan { &b"nan"[..] } else { b"inf" };
-        *sign = c_int::from(x.neg);
         return if x.neg { [b"-", t].concat() } else { t.to_vec() };
     }
     *sign = x.neg.into();
-    if !fixed {
-        if digits <= 0 {
-            *point = 1;
-            return Vec::new();
-        }
-        let (mut d, e) = flt::scientific(x, digits.min(most) as usize - 1, 0);
-        d.retain(|c| *c != b'.');
-        *point = e + 1;
-        return d;
-    }
     // Rounding to the left of the point is rounding a smaller number.
     if digits < 0 {
         let all = flt::fixed(x, 0, 0);
@@ -568,10 +608,10 @@ unsafe fn cvt(x: Num, digits: c_int, most: c_int, fixed: bool, point: *mut c_int
         return d;
     }
     let mut d = flt::fixed(x, digits.min(most) as usize, 0);
-    let dot = d.iter().position(|c| *c == b'.').unwrap_or(d.len());
-    *point = dot as c_int;
+    let dot = d.iter().position(|c| *c == b'.');
+    *point = dot.unwrap_or(d.len()) as c_int;
     d.retain(|c| *c != b'.');
-    if dot == 1 && d[0] == b'0' && x.class != Class::Zero {
+    if dot == Some(1) && d[0] == b'0' && x.class != Class::Zero {
         let zeros = d.iter().take_while(|c| **c == b'0').count();
         *point = 1 - zeros as c_int;
         d.drain(..zeros);
@@ -593,10 +633,10 @@ unsafe fn own(d: Vec<u8>) -> *mut c_char {
     b
 }
 c! {
-    ecvt(x: f64, n: c_int, p: *mut c_int, s: *mut c_int) -> *mut c_char = own(cvt(x.split(), n, 17, false, p, s));
-    fcvt(x: f64, n: c_int, p: *mut c_int, s: *mut c_int) -> *mut c_char = own(cvt(x.split(), n, 17, true, p, s));
-    ecvt_r(x: f64, n: c_int, p: *mut c_int, s: *mut c_int, b: *mut c_char, len: size_t) -> c_int = put(&cvt(x.split(), n, 17, false, p, s), b, len);
-    fcvt_r(x: f64, n: c_int, p: *mut c_int, s: *mut c_int, b: *mut c_char, len: size_t) -> c_int = put(&cvt(x.split(), n, 17, true, p, s), b, len);
+    ecvt(x: f64, n: c_int, p: *mut c_int, s: *mut c_int) -> *mut c_char = own(cvt(x.split(), f64::F, n, false, p, s));
+    fcvt(x: f64, n: c_int, p: *mut c_int, s: *mut c_int) -> *mut c_char = own(cvt(x.split(), f64::F, n, true, p, s));
+    ecvt_r(x: f64, n: c_int, p: *mut c_int, s: *mut c_int, b: *mut c_char, len: size_t) -> c_int = put(&cvt(x.split(), f64::F, n, false, p, s), b, len);
+    fcvt_r(x: f64, n: c_int, p: *mut c_int, s: *mut c_int, b: *mut c_char, len: size_t) -> c_int = put(&cvt(x.split(), f64::F, n, true, p, s), b, len);
 }
 unsafe fn general(x: Num, f: &'static super::num::Fmt, n: c_int, b: *mut c_char) -> *mut c_char {
     printf::strfrom(b, 400, alloc::format!("%.{}g\0", n.max(0)).as_ptr(), x, f);
@@ -617,10 +657,10 @@ macro_rules! on_stack {
         }
     };
 }
-on_stack!(qecvt, "rcx", |n: c_int, p: *mut c_int, s: *mut c_int, x: *const X87| -> *mut c_char { own(cvt((*x).split(), n, 21, false, p, s)) });
-on_stack!(qfcvt, "rcx", |n: c_int, p: *mut c_int, s: *mut c_int, x: *const X87| -> *mut c_char { own(cvt((*x).split(), n, 21, true, p, s)) });
-on_stack!(qecvt_r, "r9", |n: c_int, p: *mut c_int, s: *mut c_int, b: *mut c_char, len: size_t, x: *const X87| -> c_int { put(&cvt((*x).split(), n, 21, false, p, s), b, len) });
-on_stack!(qfcvt_r, "r9", |n: c_int, p: *mut c_int, s: *mut c_int, b: *mut c_char, len: size_t, x: *const X87| -> c_int { put(&cvt((*x).split(), n, 21, true, p, s), b, len) });
+on_stack!(qecvt, "rcx", |n: c_int, p: *mut c_int, s: *mut c_int, x: *const X87| -> *mut c_char { own(cvt((*x).split(), X87::F, n, false, p, s)) });
+on_stack!(qfcvt, "rcx", |n: c_int, p: *mut c_int, s: *mut c_int, x: *const X87| -> *mut c_char { own(cvt((*x).split(), X87::F, n, true, p, s)) });
+on_stack!(qecvt_r, "r9", |n: c_int, p: *mut c_int, s: *mut c_int, b: *mut c_char, len: size_t, x: *const X87| -> c_int { put(&cvt((*x).split(), X87::F, n, false, p, s), b, len) });
+on_stack!(qfcvt_r, "r9", |n: c_int, p: *mut c_int, s: *mut c_int, b: *mut c_char, len: size_t, x: *const X87| -> c_int { put(&cvt((*x).split(), X87::F, n, true, p, s), b, len) });
 on_stack!(qgcvt, "rdx", |n: c_int, b: *mut c_char, x: *const X87| -> *mut c_char { general((*x).split(), X87::F, n.min(21), b) });
 
 // --- IPv6 extension headers -----------------------------------------------------------------------------------------------
@@ -946,7 +986,7 @@ pub unsafe extern "C" fn getipv4sourcefilter(s: c_int, ifc: u32, group: u32, mod
 // --- names of errors ------------------------------------------------------------------------------------------------------------------
 
 /// Every errno's name, from 1; the two gaps have none.
-static NAMES: &str = "EPERM ENOENT ESRCH EINTR EIO ENXIO E2BIG ENOEXEC EBADF ECHILD EAGAIN ENOMEM EACCES EFAULT ENOTBLK EBUSY EEXIST EXDEV ENODEV ENOTDIR EISDIR EINVAL ENFILE EMFILE ENOTTY ETXTBSY EFBIG ENOSPC ESPIPE EROFS EMLINK EPIPE EDOM ERANGE EDEADLK ENAMETOOLONG ENOLCK ENOSYS ENOTEMPTY ELOOP - ENOMSG EIDRM ECHRNG EL2NSYNC EL3HLT EL3RST ELNRNG EUNATCH ENOCSI EL2HLT EBADE EBADR EXFULL ENOANO EBADRQC EBADSLT - EBFONT ENOSTR ENODATA ETIME ENOSR ENONET ENOPKG EREMOTE ENOLINK EADV ESRMNT ECOMM EPROTO EMULTIHOP EDOTDOT EBADMSG EOVERFLOW ENOTUNIQ EBADFD EREMCHG ELIBACC ELIBBAD ELIBSCN ELIBMAX ELIBEXEC EILSEQ ERESTART ESTRPIPE EUSERS ENOTSOCK EDESTADDRREQ EMSGSIZE EPROTOTYPE ENOPROTOOPT EPROTONOSUPPORT ESOCKTNOSUPPORT ENOTSUP EPFNOSUPPORT EAFNOSUPPORT EADDRINUSE EADDRNOTAVAIL ENETDOWN ENETUNREACH ENETRESET ECONNABORTED ECONNRESET ENOBUFS EISCONN ENOTCONN ESHUTDOWN ETOOMANYREFS ETIMEDOUT ECONNREFUSED EHOSTDOWN EHOSTUNREACH EALREADY EINPROGRESS ESTALE EUCLEAN ENOTNAM ENAVAIL EISNAM EREMOTEIO EDQUOT ENOMEDIUM EMEDIUMTYPE ECANCELED ENOKEY EKEYEXPIRED EKEYREVOKED EKEYREJECTED EOWNERDEAD ENOTRECOVERABLE ERFKILL EHWPOISON";
+static NAMES: &str = "EPERM ENOENT ESRCH EINTR EIO ENXIO E2BIG ENOEXEC EBADF ECHILD EAGAIN ENOMEM EACCES EFAULT ENOTBLK EBUSY EEXIST EXDEV ENODEV ENOTDIR EISDIR EINVAL ENFILE EMFILE ENOTTY ETXTBSY EFBIG ENOSPC ESPIPE EROFS EMLINK EPIPE EDOM ERANGE EDEADLK ENAMETOOLONG ENOLCK ENOSYS ENOTEMPTY ELOOP - ENOMSG EIDRM ECHRNG EL2NSYNC EL3HLT EL3RST ELNRNG EUNATCH ENOCSI EL2HLT EBADE EBADR EXFULL ENOANO EBADRQC EBADSLT - EBFONT ENOSTR ENODATA ETIME ENOSR ENONET ENOPKG EREMOTE ENOLINK EADV ESRMNT ECOMM EPROTO EMULTIHOP EDOTDOT EBADMSG EOVERFLOW ENOTUNIQ EBADFD EREMCHG ELIBACC ELIBBAD ELIBSCN ELIBMAX ELIBEXEC EILSEQ ERESTART ESTRPIPE EUSERS ENOTSOCK EDESTADDRREQ EMSGSIZE EPROTOTYPE ENOPROTOOPT EPROTONOSUPPORT ESOCKTNOSUPPORT EOPNOTSUPP EPFNOSUPPORT EAFNOSUPPORT EADDRINUSE EADDRNOTAVAIL ENETDOWN ENETUNREACH ENETRESET ECONNABORTED ECONNRESET ENOBUFS EISCONN ENOTCONN ESHUTDOWN ETOOMANYREFS ETIMEDOUT ECONNREFUSED EHOSTDOWN EHOSTUNREACH EALREADY EINPROGRESS ESTALE EUCLEAN ENOTNAM ENAVAIL EISNAM EREMOTEIO EDQUOT ENOMEDIUM EMEDIUMTYPE ECANCELED ENOKEY EKEYEXPIRED EKEYREVOKED EKEYREJECTED EOWNERDEAD ENOTRECOVERABLE ERFKILL EHWPOISON";
 #[no_mangle]
 pub unsafe extern "C" fn strerrorname_np(e: c_int) -> *const c_char {
     if e == 0 {

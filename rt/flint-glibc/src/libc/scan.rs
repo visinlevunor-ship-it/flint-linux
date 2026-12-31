@@ -368,7 +368,7 @@ pub unsafe fn scan<I: Input>(inp: &mut I, f: &[u32], va: &mut Va, era: Era) -> c
                         } else if base == 0 {
                             base = 8;
                         }
-                        any = !matches!(b.last(), Some(b'x' | b'X' | b'b' | b'B'));
+                        // A 0x with nothing after it still counts as 0.
                     } else if base == 0 {
                         base = 10;
                     }

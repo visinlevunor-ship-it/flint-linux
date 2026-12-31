@@ -71,7 +71,7 @@ impl Walk<'_> {
         }
         self.path.pop();
         if r < 0 {
-            if r != EACCES && r != ENOENT {
+            if r != EACCES && r != ENOENT || level == 0 {
                 failed(r)?;
             }
             return self.tell(&st, NO_STAT, base, level);

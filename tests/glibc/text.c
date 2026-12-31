@@ -22,7 +22,7 @@ int main(void) {
     fesetround(FE_TONEAREST); char b[200];
     static const char *sf[] = {"%f", "%.20f", "%.35e", "%.36g", "%a", "%.4a", "%G", "%.0f"}; _Float128 q = 1.0f128 / 3, tiny = 6.47517511943802511092443895822764655e-4966f128;
     for (int i = 0; i < 8; i++) { I(strfromf128(b, 200, sf[i], q)); S(b); I(strfroml(b, 200, sf[i], 1.0L / 3)); S(b); I(strfromd(b, 200, sf[i], 1.0 / 3)); S(b); I(strfromf(b, 200, sf[i], 1.0f / 3)); S(b); } I(strfromf128(b, 200, "%.5e", tiny)); S(b); I(strfromf128(b, 4, "%.5e", q)); S(b);
-    int n, i1 = 0, i2 = 0; long double l; double d; float f; char s[50] = "", c[4] = "", *m = NULL; long lo; short h; signed char hh; void *p; unsigned u;
+    int n, i1 = 0, i2 = 0; long double l; double d; float f; char s[50] = "", c[4] = "", *m = NULL; long lo; short h; signed char hh; void *p = NULL; unsigned u;
     I(sscanf("12 -0x1f 077 9999999999", "%d %i %i %ld%n", &i1, &i2, &n, &lo, (int *)&u)); I(i1); I(i2); I(n); I(lo); I(u);
     I(sscanf("0.1 0.1 0.1", "%Lf %lf %f", &l, &d, &f)); hex(&l, 10); hex(&d, 8); hex(&f, 4); puts("");
     static const char *fs[] = {"1e+q", "1eq", "0xg", "nanx", "nax", "infx", "infinitx", "infinity", "-.5.5", ".", "+", "1.5e3e", "0x1.8p+", "", " "};
