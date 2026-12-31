@@ -72,7 +72,11 @@ unpack_deb() { # DEB DEST
     [ -n "$data" ] || { echo "$1: no data.tar inside" >&2; exit 1; }
     mkdir -p "$2"
     case "$data" in
-        *.zst) if tar -xf "$data" -C "$2" 2>/dev/null; then :; else zstd -dc "$data" | tar -xf - -C "$2"; fi ;;
+        *.zst) if tar -xf "$data" -C "$2" 2>/dev/null; then :; else
+                   # Not a pipe into tar: that would hide a missing or failing zstd.
+                   zstd -dqf "$data" -o "$work/data.tar" || { echo "$1: cannot unpack $(basename "$data") (is zstd installed?)" >&2; exit 1; }
+                   tar -xf "$work/data.tar" -C "$2"
+               fi ;;
         *) tar -xf "$data" -C "$2" ;;
     esac
     rm -rf "$work"
