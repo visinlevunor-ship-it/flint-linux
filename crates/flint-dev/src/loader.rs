@@ -89,7 +89,15 @@ impl<'a> Loader<'a> {
         for dep in self.idx.deps.get(&name).cloned().unwrap_or_default() {
             self.load(&dep, "").map_err(|e| format!("{name} needs {dep}: {e}"))?;
         }
-        match insmod(&self.idx.dir.join(&rel), params) {
+        // USB sticks: the kernel waits a second before looking at a new one, for the sake of
+        // some very old ones. A tenth is enough.
+        let usual = if name == "usb_storage" && params.is_empty() { "delay_use=100ms" } else { params };
+        let path = self.idx.dir.join(&rel);
+        let mut result = insmod(&path, usual);
+        if usual != params && result.as_ref().is_err_and(|e| e.raw_os_error() != Some(libc::EEXIST)) {
+            result = insmod(&path, params); // an older kernel, which only takes whole seconds
+        }
+        match result {
             Ok(()) => {
                 if self.verbose {
                     eprintln!("modload: loaded {name}");
@@ -144,6 +152,17 @@ pub fn device_aliases(root: &Path) -> BTreeSet<String> {
     out
 }
 
+/// Load drivers for the devices in /sys that are not in `seen` yet. Returns whether there were any.
+pub fn load_new(loader: &mut Loader, sys_devices: &Path, seen: &mut BTreeSet<String>) -> bool {
+    let fresh: Vec<String> = device_aliases(sys_devices).difference(seen).cloned().collect();
+    for a in &fresh {
+        loader.load_for_alias(a);
+    }
+    let any = !fresh.is_empty();
+    seen.extend(fresh);
+    any
+}
+
 /// Load drivers for all present devices, again and again while loading them makes new
 /// devices appear (USB devices behind a new controller, HID behind usbhid, ...). Stops when
 /// nothing new shows up for `settle`, or at `deadline`.
@@ -152,23 +171,17 @@ pub fn coldplug(loader: &mut Loader, sys_devices: &Path, settle: Duration, deadl
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut quiet_since = Instant::now();
     loop {
-        let now = device_aliases(sys_devices);
-        let fresh: Vec<String> = now.difference(&seen).cloned().collect();
-        if fresh.is_empty() {
+        if !load_new(loader, sys_devices, &mut seen) {
             if quiet_since.elapsed() >= settle || start.elapsed() >= deadline {
                 break;
             }
         } else {
-            for a in &fresh {
-                loader.load_for_alias(a);
-            }
-            seen.extend(fresh);
             quiet_since = Instant::now();
         }
         if start.elapsed() >= deadline {
             break;
         }
-        thread::sleep(Duration::from_millis(100));
+        thread::sleep(Duration::from_millis(50));
     }
     seen.len()
 }

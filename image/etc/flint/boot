@@ -1,14 +1,14 @@
 # Boot tasks: one command per line, run in order (each waited for, 30 s limit) before
 # services start. No shell and no quoting.
 
-# The drivers in RAM: what is needed to reach the boot partition (disks, USB, filesystems).
-/sbin/modload --coldplug --wait 10
 # The partition Flint booted from, at /boot: drivers, firmware and saved settings live there.
-/sbin/mountboot --wait 15
+# The drivers to reach it (disks, USB, filesystems) are in RAM.
+/sbin/mountboot --drivers --wait 15
 # Keep changes across reboots on the data partition of the boot disk (made on first boot
 # from a USB stick); built into init. Live sessions (flint.live=1) skip it.
 @persist
-# All the other drivers (network, Wi-Fi, graphics, ...), loaded from the boot partition.
-/sbin/modload --attach /boot/FLINT/DRIVERS --coldplug --wait 10
+# All the other drivers (network, Wi-Fi, graphics, ...) are on the boot partition. devd loads
+# them, so that nobody has to wait for them to log in.
+/sbin/modload --attach /boot/FLINT/DRIVERS
 /bin/mkdir -p /home/flint
 /bin/chown 1000:1000 /home/flint

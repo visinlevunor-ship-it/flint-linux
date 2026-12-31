@@ -691,8 +691,8 @@ fn menu(c: &Config, mut timeout: Option<u32>) -> Choice {
     let total = n + 1 + usize::from(setup);
     let mut sel = c.default;
     if timeout == Some(0) {
-        // Booting at once, unless a key is already held.
-        if read_key().is_none() {
+        // Booting at once, unless a key is pressed right now.
+        if read_key().or_else(|| wait_key(300)).is_none() {
             return Choice::Boot(sel);
         }
         timeout = None;

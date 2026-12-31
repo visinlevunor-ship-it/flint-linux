@@ -128,18 +128,20 @@ fn find(esp: Option<&str>, only: Option<&str>) -> Option<String> {
 
 pub fn mountboot(args: Vec<String>) -> i32 {
     let mut wait = 15u64;
+    let mut drivers = false;
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--drivers" => drivers = true,
             "--wait" => match it.next().and_then(|s| s.parse().ok()) {
                 Some(w) => wait = w,
                 None => {
-                    eprintln!("usage: mountboot [--wait SECONDS]");
+                    eprintln!("usage: mountboot [--drivers] [--wait SECONDS]");
                     return 2;
                 }
             },
             _ => {
-                eprintln!("usage: mountboot [--wait SECONDS]\nMounts the partition Flint booted from at {MOUNTPOINT}.");
+                eprintln!("usage: mountboot [--drivers] [--wait SECONDS]\nMounts the partition Flint booted from at {MOUNTPOINT}. With --drivers, loads the drivers it\ntakes to find it.");
                 return 2;
             }
         }
@@ -153,7 +155,19 @@ pub fn mountboot(args: Vec<String>) -> i32 {
     let deadline = Instant::now() + Duration::from_secs(wait);
     let from_ventoy = crate::ventoy::started_from();
     let mut problem = None;
+    // Drivers are loaded only until the partition shows up: devd loads the rest while people
+    // can already log in.
+    let index = if drivers { crate::index::Index::running().ok() } else { None };
+    let mut loader = index.as_ref().map(|i| {
+        let mut l = crate::loader::Loader::new(i);
+        l.blacklist = crate::loader::read_blacklist(std::path::Path::new(crate::BLACKLIST));
+        l
+    });
+    let mut seen = std::collections::BTreeSet::new();
     let dev = loop {
+        if let Some(l) = &mut loader {
+            crate::loader::load_new(l, std::path::Path::new("/sys/devices"), &mut seen);
+        }
         // Inside an image on a Ventoy stick, only that image counts. The firmware may have
         // shown it as a CD, without partition GUIDs, so the label is good enough there.
         let found = if from_ventoy {
@@ -180,7 +194,7 @@ pub fn mountboot(args: Vec<String>) -> i32 {
             }
             return 1;
         }
-        thread::sleep(Duration::from_millis(250));
+        thread::sleep(Duration::from_millis(20));
     };
     let _ = fs::create_dir_all(MOUNTPOINT);
     // The default FAT character set lives in a module; load it so the mount does not fail.

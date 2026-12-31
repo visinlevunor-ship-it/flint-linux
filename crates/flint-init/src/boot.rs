@@ -133,6 +133,19 @@ fn set_hostname() {
     }
 }
 
+/// Note how long booting took, counted from the kernel's start: /run/flint/boot-time.
+pub fn record_time() {
+    // SAFETY: clock_gettime fills a zeroed timespec.
+    let t = unsafe {
+        let mut t: libc::timespec = std::mem::zeroed();
+        libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut t);
+        t
+    };
+    let text = format!("{}.{:02}", t.tv_sec, t.tv_nsec / 10_000_000);
+    flint_info!("ready in {text} s");
+    let _ = fs::create_dir_all("/run/flint").and_then(|()| fs::write("/run/flint/boot-time", text + "\n"));
+}
+
 /// Run boot tasks in order, waiting for each (killed after `TASK_TIMEOUT`).
 pub fn run_tasks(tasks: &[Vec<String>]) {
     for argv in tasks {
@@ -168,7 +181,7 @@ pub fn run_tasks(tasks: &[Vec<String>]) {
                     let _ = child.wait();
                     break;
                 }
-                Ok(None) => thread::sleep(Duration::from_millis(20)),
+                Ok(None) => thread::sleep(Duration::from_millis(2)),
                 Err(e) => {
                     flint_err!("waiting for boot task `{name}`: {e}");
                     break;

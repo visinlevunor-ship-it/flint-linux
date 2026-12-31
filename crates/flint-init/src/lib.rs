@@ -131,6 +131,7 @@ fn run() -> ! {
     let mut services = services;
     services.extend(added);
 
+    boot::record_time();
     let mut sup = Supervisor::new(services);
     loop {
         // PID 1 must survive its own bugs: a panic in one iteration is logged, not fatal.
