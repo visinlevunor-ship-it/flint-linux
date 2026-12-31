@@ -16,6 +16,7 @@ pub mod scanf;
 pub mod misc;
 pub mod pthread;
 pub mod charsets;
+pub mod chartypes;
 pub mod chk;
 pub mod sysfns;
 pub mod threaddb;

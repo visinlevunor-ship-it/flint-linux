@@ -33,7 +33,7 @@ pub unsafe extern "C" fn confstr(name: c_int, buf: *mut c_char, len: size_t) -> 
         1004 | 1007 => b"-D_LARGEFILE64_SOURCE",
         1108 | 1109 | 1124 | 1125 | 1140 | 1141 => b"-m64",
         1148 | 1149 => b"POSIXLY_CORRECT=1",
-        1000..=1007 | 1084 | 1100..=1147 => b"",
+        1000..=1007 | 1100..=1147 => b"",
         _ => {
             fl::errno::set(22);
             return 0;
