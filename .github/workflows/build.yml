@@ -147,12 +147,12 @@ jobs:
           export ACCEL=-enable-kvm
           bad=0
           both() { wait $1 || bad=1; wait $2 || bad=1; }
-          tests/qemu/install.py target/flint-live.img whole --ask & a=$!
+          tests/qemu/install.py target/flint-live.img whole --ask --desktop & a=$!
           tests/qemu/install.py target/flint-live.iso beside --bus sata & b=$!
           both $a $b
           cp --sparse=always target/flint-persistent.img /tmp/p.img
           cp --sparse=always target/flint-persistent.iso /tmp/p.iso
-          tests/qemu/install.py /tmp/p.img whole --persistent --bus sata & a=$!
+          tests/qemu/install.py /tmp/p.img whole --persistent --desktop --bus sata & a=$!
           tests/qemu/install.py /tmp/p.iso beside --persistent --ask & b=$!
           both $a $b
           exit $bad

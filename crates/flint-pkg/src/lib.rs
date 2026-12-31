@@ -9,7 +9,7 @@ mod paths;
 pub mod picture;
 mod remote;
 mod resolve;
-mod settings;
+pub mod settings;
 mod suggest;
 mod tar;
 mod version;
@@ -446,7 +446,7 @@ fn config_cmd(o: &Opts, rest: &[String], db: &Db) -> Result<i32, String> {
                 if several {
                     println!();
                 }
-                settings::show(&o.root, &p, &settings::Home::find()?);
+                settings::show(&o.root, &p, &settings::Home::find(&o.root)?);
                 return Ok(0);
             }
             Ok(status)
@@ -508,7 +508,7 @@ fn settings_cmd(o: &Opts, words: &[String], installed: &[control::Control]) -> R
     };
     // `dwm install dwm-1`: a configuration, not a theme
     if verb == "install" && args.first().is_some_and(|a| a != "theme") && args.len() == 1 {
-        let home = settings::Home::find()?;
+        let home = settings::Home::find(&o.root)?;
         if home.themes(&o.root).iter().any(|t| t.0 == args[0]) {
             return meant(line(&[&[first.clone(), "install".into(), "theme".into()], args]));
         }
@@ -535,7 +535,7 @@ fn settings_cmd(o: &Opts, words: &[String], installed: &[control::Control]) -> R
         println!("dry run: nothing was changed");
         return Ok(Some(Next::Done));
     }
-    let home = settings::Home::find()?;
+    let home = settings::Home::find(&o.root)?;
     let mut changed = 0;
     for p in &loaded {
         let result = match verb {

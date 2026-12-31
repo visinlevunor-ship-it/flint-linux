@@ -200,6 +200,45 @@ pub fn load(root: &Path, name: &str) -> Result<Option<Program>, String> {
     }
 }
 
+/// Where the choices for everybody are, who has made none
+const SYSTEM: &str = "etc/flint/settings";
+
+/// A theme for everybody on the system at `root`. Returns the programs it changes.
+pub fn system_theme(root: &Path, name: &str) -> Result<Vec<String>, String> {
+    let home = Home(root.join("root"), root.to_path_buf());
+    let theme = home.theme(root, name).ok_or_else(|| format!("there is no theme '{name}'"))?;
+    let mut changed = Vec::new();
+    for n in programs(root) {
+        let Some(p) = load(root, &n)? else { continue };
+        let text: String = themed(&p, &theme, &home.0)?.iter().map(|(k, v)| format!("{k} {v}\n")).collect();
+        if !text.is_empty() {
+            replace(&root.join(SYSTEM).join(&n), &text)?;
+            changed.push(n);
+        }
+    }
+    Ok(changed)
+}
+
+/// The built-in themes: name and description
+pub fn theme_names() -> Vec<(&'static str, &'static str)> {
+    THEMES.iter().map(|(n, a, _)| (*n, *a)).collect()
+}
+
+/// What a theme sets in one program
+fn themed(p: &Program, theme: &BTreeMap<String, String>, home: &Path) -> Result<BTreeMap<String, String>, String> {
+    let mut out = BTreeMap::new();
+    for s in &p.settings {
+        let Some(v) = theme.get(&s.key) else { continue };
+        // Where only one color fits, a gradient gives its first.
+        let v = match (&s.kind, gradient(v)) {
+            (Kind::Color, Some((c, _))) => c[0].clone(),
+            _ => v.clone(),
+        };
+        out.insert(s.key.clone(), check(s, &v, home)?);
+    }
+    Ok(out)
+}
+
 /// Every program with settings
 pub fn programs(root: &Path) -> Vec<String> {
     let mut v: Vec<String> = fs::read_dir(root.join("usr/share/flint/settings")).map(|d| d.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| !n.starts_with('.')).collect()).unwrap_or_default();
@@ -207,19 +246,20 @@ pub fn programs(root: &Path) -> Vec<String> {
     v
 }
 
-/// Whoever runs pkg: their home directory.
-pub struct Home(pub PathBuf);
+/// Whoever runs pkg: their home directory, and the system it is on.
+pub struct Home(pub PathBuf, pub PathBuf);
 
 impl Home {
-    pub fn find() -> Result<Home, String> {
-        std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| Home(PathBuf::from(h))).ok_or_else(|| "HOME is not set, so there is no place for your settings".into())
+    pub fn find(root: &Path) -> Result<Home, String> {
+        std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| Home(PathBuf::from(h), root.to_path_buf())).ok_or_else(|| "HOME is not set, so there is no place for your settings".into())
     }
     fn file(&self, program: &str) -> PathBuf {
         self.0.join(".config/flint").join(program)
     }
-    /// What was chosen for a program (without the defaults)
+    /// What was chosen for a program (without the defaults): by this person, else for the whole
+    /// system, which flint-install does.
     pub fn chosen(&self, program: &str) -> BTreeMap<String, String> {
-        lines(&fs::read_to_string(self.file(program)).unwrap_or_default())
+        lines(&fs::read_to_string(self.file(program)).or_else(|_| fs::read_to_string(self.1.join(SYSTEM).join(program))).unwrap_or_default())
     }
     pub fn themes(&self, root: &Path) -> Vec<(String, String)> {
         let mut v: Vec<(String, String)> = THEMES.iter().map(|(n, a, _)| (n.to_string(), a.to_string())).collect();
@@ -448,17 +488,9 @@ pub fn install_theme(root: &Path, p: &Program, home: &Home, name: &str) -> Resul
         return Err(wrong(p, &["install", "theme"], name, &[], &names, format!("there is no theme '{name}'. There are: {}", names.join(", "))));
     };
     let mut chosen = home.chosen(&p.name);
-    let mut used = 0;
-    for s in &p.settings {
-        let Some(v) = theme.get(&s.key) else { continue };
-        // Where only one color fits, a gradient gives its first.
-        let v = match (&s.kind, gradient(v)) {
-            (Kind::Color, Some((c, _))) => c[0].clone(),
-            _ => v.clone(),
-        };
-        chosen.insert(s.key.clone(), check(s, &v, &home.0).map_err(|e| Trouble::Error(format!("theme {name}: {e}")))?);
-        used += 1;
-    }
+    let new = themed(p, &theme, &home.0).map_err(|e| Trouble::Error(format!("theme {name}: {e}")))?;
+    let used = new.len();
+    chosen.extend(new);
     if used == 0 {
         return Err(Trouble::Error(format!("{} has nothing a theme could change", p.name)));
     }
@@ -531,7 +563,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("flint-settings-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
-        Home(d)
+        Home(d.clone(), d)
     }
     fn w(s: &str) -> Vec<String> {
         s.split(' ').map(String::from).collect()

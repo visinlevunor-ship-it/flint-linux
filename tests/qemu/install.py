@@ -11,6 +11,7 @@ entry flint-install made, keep a file over a restart, and start on a computer th
 entries. With "beside", every old partition must still have exactly the same bytes.
 
   --persistent    the image keeps files: a file made on the stick has to arrive on the disk
+  --desktop       install dwm as well, and see that it starts after logging in
   --bus nvme|sata how the disk is attached (default nvme)
 
 Needs sgdisk, sfdisk, mtools, e2fsck and fsck.fat. Environment: as in liveboot.py.
@@ -22,12 +23,13 @@ ap.add_argument("image")
 ap.add_argument("mode", choices=["whole", "beside"])
 ap.add_argument("--ask", action="store_true")
 ap.add_argument("--persistent", action="store_true")
+ap.add_argument("--desktop", action="store_true")
 ap.add_argument("--bus", choices=["nvme", "sata"], default="nvme")
 opt = ap.parse_args()
 CODE = os.environ.get("OVMF_CODE", "/usr/share/OVMF/OVMF_CODE_4M.fd")
 VARS = os.environ.get("OVMF_VARS", "/usr/share/OVMF/OVMF_VARS_4M.fd")
 SLOW = float(os.environ.get("SLOW", "1"))
-KEYS = {" ": "spc", "\n": "ret", "-": "minus", "/": "slash", ".": "dot", ";": "semicolon", ">": "shift-dot",
+KEYS = {" ": "spc", "[": "bracket_left", "]": "bracket_right", "*": "shift-8", "\n": "ret", "-": "minus", "/": "slash", ".": "dot", ";": "semicolon", ">": "shift-dot",
         "$": "shift-4", "(": "shift-9", ")": "shift-0", "&": "shift-7", "|": "shift-backslash", "?": "shift-slash"}
 NAME = f"{os.path.basename(opt.image)} {opt.mode} {opt.bus}"
 MIB = 1 << 20
@@ -93,11 +95,22 @@ class Machine:
                     raise
         raise AssertionError(f"no {pattern!r} from {command!r}")
 
-    def login(self):
+    def login(self, desktop=False):
         time.sleep(15 * SLOW)
+        if desktop:
+            # Logging in on the first screen starts dwm; the rest of the test goes on on the second one.
+            self.type("root\n"); time.sleep(2 * SLOW)
+            self.type("flint\n"); time.sleep(20 * SLOW)
+            self.picture("desktop")
+            self.monitor("sendkey ctrl-alt-f2"); time.sleep(2 * SLOW)
         self.type("root\n"); time.sleep(2 * SLOW)
         self.type("flint\n"); time.sleep(3 * SLOW)
         self.report("echo uid-$(id -u)-end", r"uid-0-end")
+
+    def picture(self, what):
+        os.makedirs("target", exist_ok=True)
+        self.monitor(f"screendump {os.path.abspath('target/install-' + NAME.replace(' ', '-') + '-' + what + '.ppm')}")
+        time.sleep(1)
 
     def leave(self, how):
         self.type(how + "\n")
@@ -168,7 +181,7 @@ def start(stick, what):
     if stick:
         machine.expect(r"Up/Down to choose", 90)
         machine.monitor("sendkey 1")
-    machine.login()
+    machine.login(desktop=opt.desktop and not stick)
     ok(what)
     return machine
 
@@ -203,18 +216,25 @@ try:
         if opt.persistent:
             questions.append((r"Copy what you changed on this system[^\n]*\] ", "y"))
         questions.append((r"Start Flint by default[^\n]*\] ", "y"))
+        # Enter is dwm with Flint's look; 2 is no desktop.
+        questions.append((r"Desktop \(number[^\n]*: ", "" if opt.desktop else "2"))
+        if opt.desktop:
+            questions += [(r"Look \(number[^\n]*: ", ""), (r"Theme \(number[^\n]*: ", "ocean")]
         if opt.mode == "beside":
             questions.append((r"Create Flint's partitions[^\n]*\] ", "y"))
         for question, answer in questions:
             m.expect(question + "$", 20)
             m.type(answer + "\n")
     else:
+        desktop = "dwm --theme ocean" if opt.desktop else "none"
         how = "--whole-disk" if opt.mode == "whole" else "--free-space"
-        m.type(f"flint-install --disk {target} {how} --copy --default --yes >{log}; echo install-$?-end >/dev/ttyS0\n")
+        m.type(f"flint-install --disk {target} {how} --copy --default --desktop {desktop} --yes >{log}; echo install-$?-end >/dev/ttyS0\n")
     if m.expect(r"\ninstall-(\d+)-end", 300)[1] != "0":
         raise AssertionError("flint-install failed")
     if "added boot entry" not in m.serial():
         raise AssertionError("no boot entry was made")
+    if opt.desktop and "no desktop:" in m.serial():
+        raise AssertionError("the desktop was not installed")
     m.leave("poweroff")
     ok("flint-install is done")
 
@@ -240,6 +260,9 @@ try:
     if opt.persistent:
         m.report("echo mark-$(cat /root/mark)-end", r"mark-carried-end")
         ok("the file from the stick came along")
+    if opt.desktop:
+        m.report("echo wm-$(cat /proc/[0-9]*/comm | grep -cx -e dwm -e Xorg)-end", r"wm-[2-9]-end")
+        ok("dwm started after logging in")
     m.report("echo kept > /root/kept; sync; echo kept-$(cat /root/kept)-end", r"kept-kept-end")
     m.report("pkg install tree; echo pkg-$?-end", r"pkg-0-end", 120)
     m.leave("reboot")
@@ -263,9 +286,7 @@ except (AssertionError, subprocess.SubprocessError, OSError) as e:
         tail = "\n".join([str(e)] + log.splitlines()[-25:])
         print(f"::error title=install {NAME}::" + tail.replace("%", "%25").replace("\n", "%0A"))
     if machine and machine.p.poll() is None:
-        os.makedirs("target", exist_ok=True)
-        machine.monitor(f"screendump {os.path.abspath('target/install-' + NAME.replace(' ', '-') + '.ppm')}")
-        time.sleep(1)
+        machine.picture("failed")
         machine.p.kill()
     sys.exit(1)
 finally:

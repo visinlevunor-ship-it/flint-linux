@@ -15,7 +15,7 @@ use flint_dev::persist::{self, part_name, BootDisk, DATA_NAME};
 use flint_disk::{fat, gpt};
 
 use crate::copy::copy_tree;
-use crate::efi;
+use crate::{desktop, efi};
 
 pub const BOOT_NAME: &str = "Flint boot";
 const LOADER: &str = "\\EFI\\FLINT\\BOOTX64.EFI";
@@ -103,19 +103,23 @@ struct Opts {
     mode: Option<Mode>,
     copy: Option<bool>,
     first: Option<bool>,
+    wish: desktop::Wish,
     yes: bool,
 }
 
 const USAGE: &str = "usage: flint-install [--disk NAME] [--free-space | --whole-disk] [--copy | --no-copy]
-                    [--default | --not-default] [--yes]
+                    [--default | --not-default] [--desktop dwm|none]
+                    [--look flint|plain] [--theme NAME] [--yes]
 
 Installs Flint on a disk: a boot partition and a data partition, either in free space
 (other partitions are not touched) or on the whole disk (it is erased). Without options it
 asks. --copy also copies what you changed on this system (packages, files, settings).
---default makes Flint the first entry in the firmware boot menu.";
+--default makes Flint the first entry in the firmware boot menu.
+--desktop is the window manager (dwm unless you choose otherwise), --look its configuration and
+--theme its colors and wallpaper; they are fetched from the internet. With --yes nothing is asked.";
 
 fn parse(args: &[String]) -> Result<Opts, String> {
-    let mut o = Opts { disk: None, mode: None, copy: None, first: None, yes: false };
+    let mut o = Opts { disk: None, mode: None, copy: None, first: None, wish: desktop::Wish::default(), yes: false };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -126,6 +130,9 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--no-copy" => o.copy = Some(false),
             "--default" => o.first = Some(true),
             "--not-default" => o.first = Some(false),
+            "--desktop" => o.wish.desktop = Some(it.next().ok_or("--desktop needs a name: dwm or none")?.clone()),
+            "--look" => o.wish.look = Some(it.next().ok_or("--look needs a name: flint or plain")?.clone()),
+            "--theme" => o.wish.theme = Some(it.next().ok_or("--theme needs a name, like ocean")?.clone()),
             "--yes" => o.yes = true,
             "-h" | "--help" => return Err(USAGE.into()),
             _ => return Err(format!("unknown option {a}\n{USAGE}")),
@@ -257,6 +264,7 @@ fn run(args: &[String]) -> Result<(), String> {
         Some(f) => f,
         None => yes("Start Flint by default when the computer starts? (otherwise pick it from the boot menu)", false)?,
     };
+    let wanted = desktop::choose(&o.wish, o.yes, &mut |q| ask(q))?;
     if mode == Mode::Free && !o.yes && !yes(&format!("Create Flint's partitions in the free space of {}?", disk.name), true)? {
         return Err("nothing changed".into());
     }
@@ -334,19 +342,28 @@ fn run(args: &[String]) -> Result<(), String> {
 
     println!("formatting /dev/{data_name} ({})", gib(data_p.sectors() * bd.sector));
     persist::format_data(&format!("/dev/{data_name}")).map_err(|e| format!("/dev/{data_name}: {e}"))?;
-    if copy_changes {
-        println!("copying your changes");
+    if copy_changes || wanted.is_some() {
         let target = "/run/flint/install";
         fs::create_dir_all(target).map_err(|e| e.to_string())?;
         flint_core::sys::mount(&format!("/dev/{data_name}"), target, "ext4", libc::MS_NOATIME, None).map_err(|e| format!("mount /dev/{data_name}: {e}"))?;
         let upper = format!("{target}/root/upper");
-        let result = fs::create_dir_all(&upper)
-            .and_then(|_| fs::create_dir_all(format!("{target}/root/work")))
-            .and_then(|_| copy_tree(&Path::new(persist::DATA_DIR).join("root/upper"), Path::new(&upper)));
+        let mut result = fs::create_dir_all(&upper).and_then(|_| fs::create_dir_all(format!("{target}/root/work"))).map(|_| None);
+        if copy_changes && result.is_ok() {
+            println!("copying your changes");
+            result = copy_tree(&Path::new(persist::DATA_DIR).join("root/upper"), Path::new(&upper)).map(Some);
+        }
+        if let (Some(d), Ok(_)) = (&wanted, &result) {
+            println!("installing the desktop ({})", d.name);
+            // Without it the system still works, so this is no reason to stop.
+            if let Err(e) = desktop::install(d, Path::new(&upper)) {
+                println!("no desktop: {e}. Later, with a network: pkg config install dwm-1 && pkg install st-1, then: startx");
+            }
+        }
         flint_core::sys::sync();
         let _ = flint_core::sys::umount(target);
-        let c = result.map_err(|e| format!("copying: {e}"))?;
-        println!("copied {} files ({} MiB)", c.files, c.bytes >> 20);
+        if let Some(c) = result.map_err(|e| format!("copying: {e}"))? {
+            println!("copied {} files ({} MiB)", c.files, c.bytes >> 20);
+        }
     }
 
     let option = efi::load_option("Flint Linux", boot_no, boot_p.first, boot_p.sectors(), &boot_guid, LOADER);

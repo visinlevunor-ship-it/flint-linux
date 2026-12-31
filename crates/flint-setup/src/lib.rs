@@ -2,6 +2,7 @@
 //! date) and `flint-setup` (first-boot setup: user, passwords, host name, time zone, Wi-Fi).
 
 mod copy;
+mod desktop;
 pub mod efi;
 pub mod firstboot;
 mod install;

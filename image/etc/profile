@@ -1,0 +1,7 @@
+# Read by login shells.
+
+# The desktop flint-install put here starts when you log in on the first screen. To leave it for good:
+# rm /etc/flint/desktop. To come back to it once: startx
+if [ -s /etc/flint/desktop ] && [ -z "${DISPLAY:-}" ] && [ "$(readlink /proc/self/fd/0)" = /dev/tty1 ] && command -v startx > /dev/null; then
+    startx
+fi

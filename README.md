@@ -135,7 +135,9 @@ The [package repository](https://github.com/visinlevunor-ship-it/flint-packages)
 packages, including **zsh, bash, neovim, tmux, git, curl, openssh, rsync, ripgrep, fd, bat, eza,
 fzf, zoxide, jq, btop, htop** and **fastfetch**.
 
-`flint-install` asks which disk to use, then gives you two choices:
+`flint-install` asks which disk to use, whether you want a desktop (dwm, with a theme) or just the
+terminal, and gives you two choices for the disk:
+
 - **Free space:** Flint adds two partitions and doesn't touch the existing ones, so it can
   sit next to FreeBSD or Windows.
 - **Whole disk:** the disk is erased, after you type its name to confirm.

@@ -76,6 +76,13 @@ That works for words in the wrong order, typos in commands, programs, settings, 
 names, and for habits from other systems (`pkg add ripgrep`). Where something would be removed,
 Enter means no. In a script nobody is there to ask, so `pkg` prints the suggestion and stops.
 
+## For everybody on the computer
+
+`flint-install` asks for a desktop, a look and a theme. What you pick there is in
+`/etc/flint/settings/` and counts for everybody who has not chosen anything with `pkg config`. dwm
+starts by itself when you log in on the first screen, because `/etc/flint/desktop` names it: delete
+that file to stay in the terminal, and type `startx` when you want dwm.
+
 ## Which look dwm itself has
 
 Settings change one build of a program. dwm and st also come in whole different configurations, as
