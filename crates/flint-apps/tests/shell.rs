@@ -394,7 +394,7 @@ fn traps() {
     // a subshell does not inherit the trap, and can have its own
     check("trap 'echo out' EXIT; (echo in); (trap 'echo sub' EXIT; :); echo $(echo s)", "in\nsub\ns\nout\n");
     // a trapped signal interrupts wait
-    check("trap 'echo got' USR1; sleep 5 & (sleep 0.3; kill -USR1 $$) & wait $!; wait; echo $?; kill %1 2>/dev/null; :", "got\n138\n");
+    check("trap 'echo got' USR1; sleep 5 & p=$!; (sleep 0.3; kill -USR1 $$) & wait $p; echo $?; kill $p", "got\n138\n");
 }
 
 #[test]
@@ -409,7 +409,7 @@ fn aliases() {
     run("sp x", "+ there\n");
     run("\\say || command echo no", "no\n");
     run("true && say; A=1 say", "+ hi\n+ hi\n");
-    run("unalias echo; say x; type say", "hi x\nsay is an alias for echo hi\n");
+    check("alias say='echo hi'; type say; unalias say; eval 'say x' 2>/dev/null; echo $?", "say is an alias for echo hi\n127\n");
     check("alias a='b c'; alias a; alias", "alias a='b c'\nalias a='b c'\n");
     assert_eq!(sh("alias nope").code, 1);
 }
