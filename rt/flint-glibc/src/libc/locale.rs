@@ -258,7 +258,7 @@ pub unsafe extern "C" fn __uselocale(l: *mut Locale) -> *mut Locale {
 }
 
 /// Whether multibyte text is UTF-8 for the calling thread. Flint decodes UTF-8 in every
-/// locale; only CODESET's answer differs.
+/// locale, "C" too (where glibc knows only ASCII); CODESET's answer differs.
 pub fn mb_cur_max() -> usize {
     6
 }

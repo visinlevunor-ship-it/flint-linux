@@ -99,7 +99,7 @@ class Machine:
         cmd = ["qemu-system-x86_64", "-m", "768M", "-kernel", glob.glob(f"{LINUX}/kernel/boot/vmlinuz-*")[0], "-initrd", initrd,
                "-append", "console=ttyS0 panic=-1 quiet", "-nic", "none", "-nographic", "-no-reboot"] + os.environ.get("ACCEL", "").split()
         self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        self.text = ""
+        self.text = self.raw = ""
         self.at = 0
 
     def expect(self, pattern, timeout=30):
@@ -113,7 +113,11 @@ class Machine:
                 data = os.read(self.p.stdout.fileno(), 65536)
                 if not data:
                     raise AssertionError(f"QEMU ended while waiting for {pattern!r}")
-                self.text += data.decode("utf-8", "replace").replace("\r", "")
+                self.raw += data.decode("utf-8", "replace").replace("\r", "")
+                # Colours aside; a sequence can come in two pieces.
+                done = re.search(r"(\x1b(\[[0-9;]*)?)?$", self.raw).start()
+                self.text += re.sub(r"\x1b\[[0-9;]*m", "", self.raw[:done])
+                self.raw = self.raw[done:]
         raise AssertionError(f"no {pattern!r}")
 
     def run(self, command, pattern, timeout=30):

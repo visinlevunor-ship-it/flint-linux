@@ -200,14 +200,13 @@ pub unsafe extern "C" fn psiginfo(info: *const c_int, who: *const c_char) {
     }
     let mut b = [0u8; 128];
     let name = signal(sig, &_sys_siglist);
-    if name.is_null() && !(34..=64).contains(&sig) {
+    if name.is_null() && !(34..=63).contains(&sig) {
         o.extend_from_slice(alloc::format!("Unknown signal {sig}\n").as_bytes());
     } else {
         match sig {
             34 => o.extend_from_slice(b"SIGRTMIN"),
             35..=48 => o.extend_from_slice(alloc::format!("SIGRTMIN+{}", sig - 34).as_bytes()),
             49..=63 => o.extend_from_slice(alloc::format!("SIGRTMAX-{}", 64 - sig).as_bytes()),
-            64 => o.extend_from_slice(b"SIGRTMAX"),
             _ => o.extend_from_slice(crate::fl::mem::cstr(strsignal(sig))),
         }
         o.extend_from_slice(b" (");

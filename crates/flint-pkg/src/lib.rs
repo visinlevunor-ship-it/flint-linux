@@ -19,6 +19,8 @@ pub use kernels::sync as sync_kernels;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use flint_core::color::{self, paint};
+
 use control::{IndexEntry, THIS_ARCH};
 use db::{Db, Installed};
 use ops::{install_step, remove_pkg, verify, Ctx, Lock};
@@ -66,10 +68,14 @@ pub fn main(args: Vec<String>) -> i32 {
     match run(args) {
         Ok(code) => code,
         Err(msg) => {
-            eprintln!("pkg: {msg}");
+            eprintln!("{}", paint(color::stderr(), color::RED, &format!("pkg: {msg}")));
             1
         }
     }
+}
+
+fn warn(msg: &str) {
+    eprintln!("{}", paint(color::stderr(), color::YELLOW, &format!("pkg: warning: {msg}")));
 }
 
 fn repo_specs(o: &Opts) -> Result<Vec<RepoSpec>, String> {
@@ -104,9 +110,9 @@ fn refresh(o: &Opts, all: bool) -> Result<(), String> {
         }
         if let Err(e) = update_one(o, &url) {
             if have {
-                eprintln!("pkg: warning: {e}; using the package list from the last update");
+                warn(&format!("{e}; using the package list from the last update"));
             } else {
-                eprintln!("pkg: warning: {e}; skipping this repository");
+                warn(&format!("{e}; skipping this repository"));
             }
         }
     }
@@ -152,14 +158,14 @@ fn run_steps(o: &Opts, plan: resolve::Plan) -> Result<(), String> {
     let mut notes = Vec::new();
     for step in &plan.steps {
         let old = ctx.db.load(&step.control.name)?;
-        println!("{} {} {}", if old.is_some() { "upgrading" } else { "installing" }, step.control.name, step.control.version);
+        println!("{} {} {}", if old.is_some() { "upgrading" } else { "installing" }, paint(color::stdout(), color::BOLD, &step.control.name), step.control.version);
         install_step(&ctx, step, old.as_ref(), &mut notes).map_err(|e| format!("while installing {}: {e}", step.control.name))?;
     }
     sync();
     for n in notes {
         println!("note: {n}");
     }
-    println!("{} package(s) installed", plan.steps.len());
+    println!("{}", paint(color::stdout(), color::GREEN, &format!("{} package(s) installed", plan.steps.len())));
     Ok(())
 }
 

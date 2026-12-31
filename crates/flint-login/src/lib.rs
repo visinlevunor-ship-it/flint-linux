@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use flint_auth::files::{groups_of, parse_group, User};
 use flint_auth::login::authenticate;
+use flint_core::color::{self, paint};
 use flint_core::version;
 
 const MAX_ATTEMPTS: u32 = 3;
@@ -58,7 +59,7 @@ pub fn main(_args: Vec<String>) -> i32 {
             Some(user) => start_session(&user), // never returns
             None => {
                 thread::sleep(FAIL_DELAY);
-                println!("Login incorrect\n");
+                println!("{}\n", paint(color::stdout(), color::RED, "Login incorrect"));
             }
         }
     }
@@ -74,10 +75,10 @@ fn newer(a: &str, b: &str) -> bool {
 fn banner() {
     let tty = tty_name().unwrap_or_else(|| "?".to_string());
     if flint_core::live::is_live() {
-        println!("\n{} Live on {tty}", version::long());
+        println!("\n{} Live on {tty}", paint(color::stdout(), color::YELLOW, &version::long().to_string()));
         println!("Live session: nothing is saved. Everything you change is gone after a reboot.\n");
     } else {
-        println!("\n{} on {tty}\n", version::long());
+        println!("\n{} on {tty}\n", paint(color::stdout(), color::YELLOW, &version::long().to_string()));
         // flint-update leaves the version it installed here; it starts with the next boot.
         let installed = fs::read_to_string("/usr/lib/flint/system/VERSION").unwrap_or_default();
         if newer(installed.trim(), version::NUMBER) {

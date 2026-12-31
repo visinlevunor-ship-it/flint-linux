@@ -153,7 +153,7 @@ pub fn record_time() {
     stage("services start");
     let Ok(s) = STAGES.lock() else { return };
     let total = s.last().map_or(0.0, |x| x.1);
-    flint_info!("ready in {total:.2} s");
+    flint_core::flint_good!("ready in {total:.2} s");
     let stages: String = s.iter().map(|(n, t)| format!("{t:.2} {n}\n")).collect();
     let _ = fs::create_dir_all("/run/flint");
     let _ = fs::write("/run/flint/boot-time", format!("{total:.2}\n"));

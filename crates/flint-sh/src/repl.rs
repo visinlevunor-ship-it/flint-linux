@@ -51,8 +51,13 @@ pub fn prompt_escapes(t: &str, user: &str, host: &str, cwd: &str, home: &str, ro
 }
 
 impl Shell {
-    fn prompt(&mut self, var: &str) -> String {
-        let default = if var == "PS1" { "\\u@\\h:\\w\\$ " } else { "> " };
+    fn prompt(&mut self, var: &str, terminal: bool) -> String {
+        let color = terminal && self.get("NO_COLOR").unwrap_or("").is_empty();
+        let default = match (var, color) {
+            ("PS1", true) => "\\e[1;33m\\u@\\h\\e[0m:\\w\\$ ",
+            ("PS1", false) => "\\u@\\h:\\w\\$ ",
+            _ => "> ",
+        };
         let template = self.get(var).unwrap_or(default).to_string();
         let mut buf = [0u8; 256];
         // SAFETY: the buffer is valid for its length.
@@ -274,7 +279,7 @@ fn interactive_loop(sh: &mut Shell) -> i32 {
         if let Some(Flow::Exit(n)) = sh.flow {
             return n;
         }
-        let prompt = sh.prompt(if buf.is_empty() { "PS1" } else { "PS2" });
+        let prompt = sh.prompt(if buf.is_empty() { "PS1" } else { "PS2" }, editor.is_some());
         let input = match editor.as_mut() {
             Some(ed) => {
                 let shell: &Shell = sh;

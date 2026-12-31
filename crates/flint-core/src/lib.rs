@@ -9,6 +9,8 @@
 #[cfg(all(feature = "std", target_os = "linux", target_arch = "x86_64", target_env = "musl"))]
 extern crate flint_libc as _;
 
+#[cfg(feature = "color")]
+pub mod color;
 pub mod live;
 #[cfg(feature = "std")]
 pub mod log;

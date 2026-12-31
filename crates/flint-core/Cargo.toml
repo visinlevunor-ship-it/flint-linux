@@ -8,7 +8,9 @@ build = "build.rs"
 [features]
 default = ["std"]
 # Everything except `version` needs std + libc. flint-rt based programs turn this off.
-std = ["dep:libc", "dep:flint-libc"]
+std = ["dep:libc", "dep:flint-libc", "color"]
+# Coloured messages: needs std, but not libc.
+color = []
 
 [dependencies]
 libc = { workspace = true, optional = true }

@@ -1,4 +1,4 @@
-//! ls: -a -A -l -d -1 -h (always one entry per line, sorted bytewise).
+//! ls: -a -A -l -d -1 -h (always one entry per line, sorted bytewise; in colour on a terminal).
 
 use std::collections::HashMap;
 use std::fs;
@@ -8,6 +8,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use flint_auth::files::{parse_group, parse_passwd};
+use flint_core::color::{self, paint};
 
 use crate::util::{self, error};
 
@@ -107,13 +108,26 @@ impl Names {
 struct Options {
     long: bool,
     human: bool,
+    color: bool,
+}
+
+/// Directories blue, links cyan (red when they lead nowhere), programs green, devices and the like yellow.
+fn color_of(path: &Path, mode: u32) -> Option<&'static str> {
+    match mode & 0o170000 {
+        0o040000 => Some(color::BLUE),
+        0o120000 => Some(if path.exists() { color::CYAN } else { color::RED }),
+        0o100000 => (mode & 0o111 != 0).then_some(color::GREEN),
+        _ => Some(color::YELLOW),
+    }
 }
 
 fn entry_line(name: &str, path: &Path, opts: &Options, names: &Names) -> io::Result<String> {
     if !opts.long {
-        return Ok(name.to_string());
+        let kind = if opts.color { fs::symlink_metadata(path).ok().and_then(|m| color_of(path, m.mode())) } else { None };
+        return Ok(paint(kind.is_some(), kind.unwrap_or(""), name));
     }
     let m = fs::symlink_metadata(path)?;
+    let kind = if opts.color { color_of(path, m.mode()) } else { None };
     let size = if opts.human { human_size(m.size()) } else { m.size().to_string() };
     let mut line = format!(
         "{} {:>3} {:<8} {:<8} {:>8} {} {}",
@@ -123,7 +137,7 @@ fn entry_line(name: &str, path: &Path, opts: &Options, names: &Names) -> io::Res
         names.group(m.gid()),
         size,
         format_time(m.mtime()),
-        name
+        paint(kind.is_some(), kind.unwrap_or(""), name)
     );
     if m.file_type().is_symlink() {
         if let Ok(t) = fs::read_link(path) {
@@ -141,7 +155,7 @@ pub fn ls(args: &[String]) -> i32 {
             return 2;
         }
     };
-    let opts = Options { long: p.has('l'), human: p.has('h') };
+    let opts = Options { long: p.has('l'), human: p.has('h'), color: color::stdout() };
     let names = Names::load();
     let operands = if p.operands.is_empty() { vec![".".to_string()] } else { p.operands.clone() };
 

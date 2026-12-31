@@ -11,7 +11,7 @@ passwd, pkg and poweroff. Works on Linux and FreeBSD hosts (software emulation i
 Environment: KERNEL (required), QEMU (default qemu-system-x86_64), ACCEL (e.g. -enable-kvm),
 SLOW (timeout multiplier, default 1).
 """
-import os, select, subprocess, sys, time
+import os, re, select, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 KERNEL = os.environ.get("KERNEL") or sys.exit("set KERNEL to a Linux x86_64 kernel image")
@@ -36,14 +36,18 @@ class Q:
         cmd += os.environ.get("ACCEL", "").split()
         self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         os.set_blocking(self.p.stdout.fileno(), False)
-        self.buf, self.pos = "", 0
+        self.buf, self.raw, self.pos = "", "", 0
 
     def pump(self, timeout=0.2):
         r, _, _ = select.select([self.p.stdout], [], [], timeout)
         if r:
             data = os.read(self.p.stdout.fileno(), 65536)
             if data:
-                self.buf += data.decode("utf-8", "replace").replace("\r", "")
+                self.raw += data.decode("utf-8", "replace").replace("\r", "")
+                # Colours aside; a sequence can come in two pieces.
+                done = re.search(r"(\x1b(\[[0-9;]*)?)?$", self.raw).start()
+                self.buf += re.sub(r"\x1b\[[0-9;]*m", "", self.raw[:done])
+                self.raw = self.raw[done:]
 
     def expect(self, text, timeout=60):
         end = time.time() + timeout * SLOW

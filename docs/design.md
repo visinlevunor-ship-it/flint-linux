@@ -201,7 +201,8 @@ interpreter: `/lib64/ld-linux-x86-64.so.2`.
   program with `flint-glibc: NAME is not implemented yet`; `FLINT_LD_DEBUG=1` lists them all
   at start.
 - **Not like glibc.** `dlclose` never unloads a library, `dlmopen` has only one namespace, and the
-  only locales are C and UTF-8 ones, with English names of days and months.
+  only locales are C and UTF-8 ones, with English names of days and months. Text is UTF-8 in
+  the C locale too, where glibc knows only ASCII.
 
 The libraries those programs need (GTK and the like) are packaged from Ubuntu's archive,
 pinned by checksum, and installed in `/usr/lib/x86_64-linux-gnu`, which Flint's own

@@ -844,8 +844,9 @@ unsafe fn strftime_into(out: &mut Vec<u8>, f: &[u8], tm: &Tm) {
                 push_num(&mut s, a / 3600 * 100 + a / 60 % 60, 4, b'0');
             }
             b'Z' => {
-                if !tm.tm_zone.is_null() {
-                    s.extend_from_slice(fl::mem::cstr(tm.tm_zone));
+                let zone = if tm.tm_zone.is_null() { (*TZNAME)[(tm.tm_isdst > 0) as usize] } else { tm.tm_zone };
+                if !zone.is_null() {
+                    s.extend_from_slice(fl::mem::cstr(zone));
                 }
             }
             b'%' => s.push(b'%'),
@@ -859,7 +860,7 @@ unsafe fn strftime_into(out: &mut Vec<u8>, f: &[u8], tm: &Tm) {
             s.iter_mut().for_each(|c| *c = c.to_ascii_uppercase());
         }
         if swap {
-            if s.iter().any(|c| c.is_ascii_lowercase()) {
+            if c != b'Z' && s.iter().any(|c| c.is_ascii_lowercase()) {
                 s.iter_mut().for_each(|c| *c = c.to_ascii_uppercase());
             } else {
                 s.iter_mut().for_each(|c| *c = c.to_ascii_lowercase());
