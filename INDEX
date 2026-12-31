@@ -1,0 +1,141 @@
+timestamp: 1798750614
+
+name: flint-firmware
+version: 1.3.202612312050
+arch: x86_64
+description: Device firmware (network, Wi-Fi, storage, ...)
+depends: flint-firmware-part1=1.3.202612312050, flint-firmware-part2=1.3.202612312050, flint-firmware-part3=1.3.202612312050, flint-firmware-part4=1.3.202612312050
+file: flint-firmware-1.3.202612312050.fpk
+size: 341
+sha256: 28fe357509c9221e6a76ef4e01720773ac1598fe76cb2b9ad05f40a0fb026347
+
+name: flint-firmware-part1
+version: 1.3.202612312050
+arch: x86_64
+description: Device firmware (network, Wi-Fi, storage, ...) (part 1)
+file: flint-firmware-part1-1.3.202612312050.fpk
+size: 39795493
+sha256: 09283e75b193225e81724ddc3f62feeacdabdf4f2eb72863a74b7e201173128f
+
+name: flint-firmware-part2
+version: 1.3.202612312050
+arch: x86_64
+description: Device firmware (network, Wi-Fi, storage, ...) (part 2)
+file: flint-firmware-part2-1.3.202612312050.fpk
+size: 43541203
+sha256: f06d4e4f0ac3becef0eda20e2d09db70713ef4922e6f680e7d87129999fc621c
+
+name: flint-firmware-part3
+version: 1.3.202612312050
+arch: x86_64
+description: Device firmware (network, Wi-Fi, storage, ...) (part 3)
+file: flint-firmware-part3-1.3.202612312050.fpk
+size: 13087740
+sha256: c9618a3b80d440dde0a07e85d281709b89b59354a7527fbe1413ffa1432977ba
+
+name: flint-firmware-part4
+version: 1.3.202612312050
+arch: x86_64
+description: Device firmware (network, Wi-Fi, storage, ...) (part 4)
+file: flint-firmware-part4-1.3.202612312050.fpk
+size: 2023747
+sha256: 47ef587cab20416bb716479eb366336f06b05481378d96ab9d12427df256aff6
+
+name: flint-gpu-firmware
+version: 1.3.202612312050
+arch: x86_64
+description: Graphics firmware (AMD, Intel)
+depends: flint-gpu-firmware-part1=1.3.202612312050, flint-gpu-firmware-part2=1.3.202612312050, flint-gpu-firmware-part3=1.3.202612312050, flint-gpu-firmware-part4=1.3.202612312050
+file: flint-gpu-firmware-1.3.202612312050.fpk
+size: 334
+sha256: c34f56a8fc5ece2792293c64db1ecea25527d82d0fb0323416fd1ed4e09f0f65
+
+name: flint-gpu-firmware-part1
+version: 1.3.202612312050
+arch: x86_64
+description: Graphics firmware (AMD, Intel) (part 1)
+file: flint-gpu-firmware-part1-1.3.202612312050.fpk
+size: 32181464
+sha256: 588d148d7b05dea0be8ee59964de638e1fe716f5dbc288348606c072f516d07c
+
+name: flint-gpu-firmware-part2
+version: 1.3.202612312050
+arch: x86_64
+description: Graphics firmware (AMD, Intel) (part 2)
+file: flint-gpu-firmware-part2-1.3.202612312050.fpk
+size: 51762270
+sha256: 6f622b7cb607933aca621272a996ed57b9a3952410bb2864f63e9d6241fb530b
+
+name: flint-gpu-firmware-part3
+version: 1.3.202612312050
+arch: x86_64
+description: Graphics firmware (AMD, Intel) (part 3)
+file: flint-gpu-firmware-part3-1.3.202612312050.fpk
+size: 23116001
+sha256: 0fb1fb08e8165c6743aebe911924b932513c30a35592890213d4c5167934bb90
+
+name: flint-gpu-firmware-part4
+version: 1.3.202612312050
+arch: x86_64
+description: Graphics firmware (AMD, Intel) (part 4)
+file: flint-gpu-firmware-part4-1.3.202612312050.fpk
+size: 4343710
+sha256: da977ab71a3b0c2573947b043da5e7666d4b0f962b811f90da24004ccf839524
+
+name: flint-kernel
+version: 7.3.11-gravel1.202612312050
+arch: x86_64
+description: Linux 7.3.11-gravel1, the kernel Flint comes with, and its drivers
+depends: flint-kernel-part1=7.3.11-gravel1.202612312050, flint-kernel-part2=7.3.11-gravel1.202612312050
+file: flint-kernel-7.3.11-gravel1.202612312050.fpk
+size: 13339622
+sha256: ff0b535b0e8e197ef04a1d7365b2a522b12a4e57a88fb17674f8f39ce41119bf
+
+name: flint-kernel-part1
+version: 7.3.11-gravel1.202612312050
+arch: x86_64
+description: Linux 7.3.11-gravel1, the kernel Flint comes with, and its drivers (part 1)
+file: flint-kernel-part1-7.3.11-gravel1.202612312050.fpk
+size: 39968818
+sha256: 9d070594940b3921d1d5c99b46f770eff693185ee12cfdf94f1687e7d39c88aa
+
+name: flint-kernel-part2
+version: 7.3.11-gravel1.202612312050
+arch: x86_64
+description: Linux 7.3.11-gravel1, the kernel Flint comes with, and its drivers (part 2)
+file: flint-kernel-part2-7.3.11-gravel1.202612312050.fpk
+size: 6062868
+sha256: bbd41ca41baee9ee0ec45e2887fe974cf359018afd5e9113d73aeee11a427189
+
+name: flint-system
+version: 1.3.202612312050
+arch: x86_64
+description: Flint Linux 1.3 base system and bootloader
+file: flint-system-1.3.202612312050.fpk
+size: 2805818
+sha256: e17de24d94d81194c0da42801945c427daded8a522663b7ae977284333be3474
+
+name: linux-lts
+version: 6.18.71-2
+arch: x86_64
+description: Linux 6.18.71-2-lts, long-term support (Arch Linux's linux-lts 6.18.71-2)
+file: linux-lts-6.18.71-2.fpk
+size: 95882030
+sha256: bb3a7fa671b8864e12233be586c331b306526ae6721e23558360dc912540a103
+
+name: linux-ubuntu
+version: 7.0.0-42-generic
+arch: x86_64
+description: Linux 7.0.0-42-generic (ubuntu)
+file: linux-ubuntu-7.0.0-42-generic.fpk
+size: 95758252
+sha256: 15a8b1bb5d4110a1552a6c5e3fdb5105494858028df52fa37942ddd597995e84
+
+name: linux-zen
+version: 7.3.11.zen1-2
+arch: x86_64
+description: Linux 7.3.11-zen1-2-zen, desktop-tuned (zen) (Arch Linux's linux-zen 7.3.11.zen1-2)
+file: linux-zen-7.3.11.zen1-2.fpk
+size: 99618378
+sha256: 05f1d33b3614784d6accc5c2aa179555e158186d4042e989bfec166aec21c080
+
