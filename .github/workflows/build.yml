@@ -26,7 +26,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - run: cargo test --workspace --no-fail-fast
+      - name: Unit and integration tests
+        run: |
+          set -o pipefail
+          cargo test --workspace --no-fail-fast 2>&1 | tee test.log && exit 0
+          # Show what failed on the run's page: one message per failed test.
+          awk '/^---- .* stdout ----$/ { if (m) print m; m = "::error title=" $2 "::"; on = 1; next }
+               /^(failures:|test result:)/ { if (m) print m; m = ""; on = 0 }
+               on && !/^(note: |$)/ { gsub(/%/, "%25"); m = m $0 "%0A" }' test.log
+          grep -E '^error' test.log | head -5 | sed 's/^/::error::/'
+          exit 1
       - if: ${{ !cancelled() }}
         run: cd boot && cargo test
       - if: ${{ !cancelled() }}
