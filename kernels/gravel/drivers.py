@@ -89,7 +89,8 @@ def read(folder):
 for top in sorted({w.split("/")[0] + "/" for w in want}):
     read(top)
 for name, (where, menu) in offered.items():
-    if fits(where, [w for w in want if w.endswith("/")]) and not fits(where, skip) and not NEVER.search(name):
+    # Not in lib/ and crypto/: what is offered there are mostly tools for debugging the kernel.
+    if where.startswith(("drivers/", "sound/", "net/", "fs/")) and fits(where, [w for w in want if w.endswith("/")]) and not fits(where, skip) and not NEVER.search(name):
         if kind[name] == "tristate":
             chosen.setdefault(name, "m")
         elif menu:
