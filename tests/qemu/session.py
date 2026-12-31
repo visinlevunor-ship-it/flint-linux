@@ -4,7 +4,9 @@
 Checks login (good and bad), privilege dropping, the shell's job control, the core tools, su,
 passwd, pkg and poweroff. Works on Linux and FreeBSD hosts (software emulation is slow: allow minutes).
 
-  KERNEL=/path/to/bzImage tests/qemu/session.py [initramfs.cpio.gz]
+  KERNEL=/path/to/bzImage tests/qemu/session.py [--no-zones] [initramfs.cpio.gz]
+
+--no-zones: the image was built without time zone data (image/fetch-kernel.sh gets it).
 
 Environment: KERNEL (required), QEMU (default qemu-system-x86_64), ACCEL (e.g. -enable-kvm),
 SLOW (timeout multiplier, default 1).
@@ -13,7 +15,8 @@ import os, select, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 KERNEL = os.environ.get("KERNEL") or sys.exit("set KERNEL to a Linux x86_64 kernel image")
-INITRD = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "target", "flint-base.img")
+ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
+INITRD = ARGS[0] if ARGS else os.path.join(ROOT, "target", "flint-base.img")
 QEMU = os.environ.get("QEMU", "qemu-system-x86_64")
 SLOW = float(os.environ.get("SLOW", "1"))
 VERSION = open(os.path.join(ROOT, "VERSION")).read().strip()
@@ -107,6 +110,8 @@ try:
     q.sh("printf 'b 2\\na 1\\nc 3\\n' | sort | awk '{s+=$2; print $1} END {print s}' | sed 's/^/>/' | tr -d '\\n'; echo", ">a>b>c>6"); step("sort | awk | sed | tr pipeline")
     q.sh("find /etc -name 'os-*' -type f | xargs grep -c '^ID=flint'", "1"); step("find | xargs grep")
     q.sh("echo D-$(date -d @0 -u +%Y-%m-%d)", "D-1970-01-01"); step("date")
+    if "--no-zones" not in sys.argv:
+        q.sh("for t in 1800000000 1815000000; do TZ=Europe/Warsaw date -d @$t +Z-%H:%M-%Z; done", "Z-09:00-CET"); q.expect("Z-00:40-CEST"); step("time zones, winter and summer")
     q.sh("echo P-$(readlink /bin/pkg) S-$(readlink /bin/sh) I-$(readlink /sbin/init)", "P-flint S-flint I-../bin/flint"); step("pkg, sh and init are links to flint")
     q.sh("[ \"$(flint --version)\" = \"$(/usr/lib/flint/version-nolibc)\" ] && . /etc/os-release && [ \"$(/usr/lib/flint/version-nolibc -s)\" = $VERSION_ID ] && echo SAME-$VERSION_ID", f"SAME-{VERSION}")
     step("every program and os-release show the same version")

@@ -26,7 +26,7 @@ log, mon = os.path.join(work, "serial.log"), os.path.join(work, "monitor")
 shutil.copy(VARS, os.path.join(work, "vars.fd"))
 p = subprocess.Popen(
     [os.environ.get("QEMU", "qemu-system-x86_64"), "-machine", "q35", "-m", "1G", "-display", "none",
-     "-no-reboot", "-serial", f"file:{log}", "-monitor", f"unix:{mon},server,nowait",
+     "-no-reboot", "-audiodev", "none,id=snd", "-device", "intel-hda", "-device", "hda-duplex,audiodev=snd", "-serial", f"file:{log}", "-monitor", f"unix:{mon},server,nowait",
      "-drive", f"if=pflash,format=raw,readonly=on,file={CODE}",
      "-drive", f"if=pflash,format=raw,file={work}/vars.fd",
      "-drive", f"file={IMAGE},format=raw,snapshot=on",
@@ -90,6 +90,11 @@ try:
     print("ok   the boot partition is mounted", flush=True)
     report("cat /proc/net/route", r"\n(eth|en)\w*\s+00000000\s", 40)
     print("ok   network driver loaded, DHCP gave a default route", flush=True)
+    report("net", r"address\s+fec0::[0-9a-f:]+/64", 40)
+    report("cat /run/resolv.conf", r"nameserver fec0::3", 24)
+    print("ok   IPv6 address and DNS server from the router", flush=True)
+    report("ls /dev/snd", r"pcmC0D0p", 24)
+    print("ok   sound card found", flush=True)
     type_keys("poweroff\n")
     p.wait(60 * SLOW)
     print("ok   poweroff\n\nLIVE IMAGE BOOTS")

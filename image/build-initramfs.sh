@@ -18,6 +18,8 @@
 #                                                             (default rt/target/$TARGET/$PROFILE)
 #   GLIBC     flint-glibc's loader, installed as /lib64/ld-linux-x86-64.so.2 if present
 #             (default rt/target/glibc/ld-flint.so; build with: rt/flint-glibc/build.sh rt/target/glibc)
+#   ZONEINFO  time zone data, installed as /usr/share/zoneinfo if present
+#             (default build/linux/tzdata/usr/share/zoneinfo; image/fetch-kernel.sh gets it)
 #
 # POSIX sh only: runs on FreeBSD and Linux hosts.
 set -eu
@@ -29,6 +31,7 @@ BINDIR=${BINDIR:-$ROOT/target/$TARGET/$PROFILE}
 HOSTBIN=${HOSTBIN:-$ROOT/target/release}
 RTBINDIR=${RTBINDIR:-$ROOT/rt/target/$TARGET/$PROFILE}
 GLIBC=${GLIBC:-$ROOT/rt/target/glibc/ld-flint.so}
+ZONEINFO=${ZONEINFO:-$ROOT/build/linux/tzdata/usr/share/zoneinfo}
 SERVICES=${SERVICES:-$ROOT/image/etc/flint/services.qemu}
 BOOT=${BOOT:-$ROOT/image/etc/flint/boot.qemu}
 OUT=${1:-$ROOT/target/flint-base.img}
@@ -86,6 +89,15 @@ if [ -f "$GLIBC" ]; then
 else
     echo "note: no flint-glibc at $GLIBC; programs built for glibc won't run" >&2
     echo "      (build it with: rt/flint-glibc/build.sh rt/target/glibc)" >&2
+fi
+
+# Time zones. The tables only other tools read (to build or draw the zones) stay out.
+if [ -d "$ZONEINFO" ]; then
+    mkdir -p "$RFS/usr/share"
+    cp -R "$ZONEINFO" "$RFS/usr/share/zoneinfo"
+    (cd "$RFS/usr/share/zoneinfo" && rm -rf localtime posixrules right posix ./*.zi ./*.tab leap*)
+else
+    echo "note: no time zone data at $ZONEINFO; the clock will show UTC (get it with: image/fetch-kernel.sh)" >&2
 fi
 
 cp "$BOOT" "$RFS/etc/flint/boot"

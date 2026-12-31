@@ -41,7 +41,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let cfg = drivers::Config::parse(&text).map_err(|e| format!("{conf}: {e}"))?;
             let (version, moddir) = drivers::find_module_dir(Path::new(kroot))?;
             let sel = drivers::select_modules(&moddir, &version, &cfg)?;
-            let choice = drivers::select_firmware(Path::new(fw), &sel.firmware_wanted, &cfg.firmware)?;
+            let choice = drivers::select_firmware(Path::new(fw), &drivers::wanted_firmware(&sel.firmware_wanted, &cfg), &cfg.firmware)?;
             let tree = Path::new(tree_out);
             let msize = drivers::write_modules_tree(&moddir, &sel, &tree.join("modules"))?;
             let fsize = drivers::write_firmware_tree(Path::new(fw), &choice.files, &tree.join("firmware"))?;

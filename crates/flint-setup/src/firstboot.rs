@@ -211,22 +211,46 @@ fn step_hostname() -> Result<(), String> {
     }
 }
 
+/// The zone the user means: a full name, or just its last part ("warsaw", "new york"), in
+/// any case. When several fit ("Louisville"), the first in alphabetical order.
+pub fn find_zone(dir: &Path, wanted: &str) -> Option<String> {
+    let wanted = wanted.trim().replace(' ', "_");
+    if !valid_zone(&wanted) {
+        return None;
+    }
+    let mut names = Vec::new();
+    let mut todo = vec![String::new()];
+    while let Some(sub) = todo.pop() {
+        for e in fs::read_dir(dir.join(&sub)).ok()?.flatten() {
+            let name = format!("{sub}{}", e.file_name().to_string_lossy());
+            if e.path().is_dir() {
+                todo.push(name + "/");
+            } else {
+                names.push(name);
+            }
+        }
+    }
+    names.sort();
+    let city = |n: &&String| n.rsplit('/').next().is_some_and(|c| c.eq_ignore_ascii_case(&wanted));
+    let found = names.iter().find(|n| n.eq_ignore_ascii_case(&wanted)).or_else(|| names.iter().find(city))?;
+    fs::read(dir.join(found)).is_ok_and(|d| d.starts_with(b"TZif")).then(|| found.clone())
+}
+
 fn step_timezone() -> Result<(), String> {
     if !Path::new(ZONEINFO).is_dir() {
         println!("Time zone: this system has no time zone data ({ZONEINFO}), so the clock shows UTC.");
         return Ok(());
     }
     loop {
-        let Some(z) = ask("Time zone, e.g. Europe/Berlin or America/New_York [keep]: ") else { return Ok(()) };
-        if z.is_empty() {
+        let Some(answer) = ask("Time zone, e.g. Europe/Warsaw, or just a big city [keep]: ") else { return Ok(()) };
+        if answer.is_empty() {
             return Ok(());
         }
-        let path = format!("{ZONEINFO}/{z}");
-        let tzif = valid_zone(&z) && fs::read(&path).is_ok_and(|d| d.starts_with(b"TZif"));
-        if !tzif {
-            println!("No time zone '{z}' in {ZONEINFO}.");
+        let Some(z) = find_zone(Path::new(ZONEINFO), &answer) else {
+            println!("No time zone '{answer}'. Try the biggest city in your country or region.");
             continue;
-        }
+        };
+        let path = format!("{ZONEINFO}/{z}");
         let tmp = "/etc/localtime.new";
         let _ = fs::remove_file(tmp);
         std::os::unix::fs::symlink(&path, tmp).and_then(|_| fs::rename(tmp, "/etc/localtime")).map_err(|e| format!("/etc/localtime: {e}"))?;
@@ -311,6 +335,25 @@ mod tests {
         assert!(!valid_zone("Europe/../x"));
         assert!(!valid_zone("/Europe"));
         assert!(!valid_zone(""));
+    }
+
+    #[test]
+    fn zones_by_name_or_city() {
+        let d = std::env::temp_dir().join(format!("flint-zones-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("Europe")).unwrap();
+        fs::create_dir_all(d.join("America/Indiana")).unwrap();
+        for z in ["UTC", "Europe/Warsaw", "America/New_York", "America/Indiana/Knox"] {
+            fs::write(d.join(z), b"TZif2").unwrap();
+        }
+        fs::write(d.join("notes"), b"hello").unwrap();
+        for (asked, want) in [("Europe/Warsaw", "Europe/Warsaw"), ("warsaw", "Europe/Warsaw"), ("new york", "America/New_York"), ("knox", "America/Indiana/Knox"), ("utc", "UTC")] {
+            assert_eq!(find_zone(&d, asked).as_deref(), Some(want), "{asked}");
+        }
+        for bad in ["", "Europe", "notes", "../UTC", "Atlantis"] {
+            assert_eq!(find_zone(&d, bad), None, "{bad:?}");
+        }
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

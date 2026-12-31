@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, TcpStream, UdpSocket};
 use std::time::Duration;
 
 pub const RESOLV_CONF: &str = "/etc/resolv.conf";
@@ -11,13 +11,20 @@ const TYPE_A: u16 = 1;
 const TYPE_CNAME: u16 = 5;
 const TYPE_AAAA: u16 = 28;
 
-pub fn nameservers(text: &str) -> Vec<IpAddr> {
+/// A server's address, port 53. `fe80::1%eth0` is only reachable through that interface.
+fn server(s: &str) -> Option<SocketAddr> {
+    let Some((ip, zone)) = s.split_once('%') else { return Some(SocketAddr::new(s.parse().ok()?, 53)) };
+    let index = zone.parse().ok().or_else(|| fs::read_to_string(format!("/sys/class/net/{zone}/ifindex")).ok()?.trim().parse().ok())?;
+    Some(SocketAddrV6::new(ip.parse().ok()?, 53, 0, index).into())
+}
+
+pub fn nameservers(text: &str) -> Vec<SocketAddr> {
     text.lines()
         .filter_map(|l| {
             let mut w = l.split_whitespace();
             (w.next() == Some("nameserver")).then(|| w.next()).flatten()
         })
-        .filter_map(|s| s.parse().ok())
+        .filter_map(server)
         .take(3)
         .collect()
 }
@@ -134,9 +141,8 @@ fn ask_tcp(server: SocketAddr, q: &[u8], id: u16) -> Option<Answer> {
     parse_answer(&buf, id)
 }
 
-fn ask(server: IpAddr, name: &str, qtype: u16) -> Option<Answer> {
-    let addr = SocketAddr::new(server, 53);
-    let bind: SocketAddr = if server.is_ipv4() { "0.0.0.0:0".parse().ok()? } else { "[::]:0".parse().ok()? };
+fn ask(addr: SocketAddr, name: &str, qtype: u16) -> Option<Answer> {
+    let bind: SocketAddr = if addr.is_ipv4() { "0.0.0.0:0".parse().ok()? } else { "[::]:0".parse().ok()? };
     let sock = UdpSocket::bind(bind).ok()?;
     sock.connect(addr).ok()?;
     let id = random_id();
@@ -205,8 +211,8 @@ mod tests {
 
     #[test]
     fn config_files() {
-        let ns = nameservers("# x\nnameserver 10.0.2.3\nsearch lan\nnameserver ::1\nnameserver bogus\n");
-        assert_eq!(ns, [IpAddr::V4(Ipv4Addr::new(10, 0, 2, 3)), "::1".parse().unwrap()]);
+        let ns = nameservers("# x\nnameserver 10.0.2.3\nsearch lan\nnameserver fe80::1%7\nnameserver bogus\n");
+        assert_eq!(ns, ["10.0.2.3:53".parse().unwrap(), SocketAddr::V6(SocketAddrV6::new("fe80::1".parse().unwrap(), 53, 0, 7))]);
         let h = hosts_lookup("127.0.0.1 localhost flint # me\n::1 localhost\n", "flint");
         assert_eq!(h, [IpAddr::V4(Ipv4Addr::LOCALHOST)]);
     }
