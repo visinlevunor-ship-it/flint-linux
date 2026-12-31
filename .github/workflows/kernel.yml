@@ -40,6 +40,8 @@ jobs:
   build:
     needs: config
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,7 +51,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends bc bison clang-18 cpio flex libelf-dev libssl-dev lld-18 llvm-18 zstd
       - name: Build
         run: |
+          # How far it is, every three minutes, on the branch gravel-log
+          (mkdir /tmp/log && cd /tmp/log && git init -q -b gravel-log && while sleep 180; do
+              { date; wc -l < /tmp/build.log; grep -E 'error:|Error [0-9]' /tmp/build.log | head; tail -n 12 /tmp/build.log; ps -eo etimes,pcpu,rss,args --sort=-etimes | grep -E 'clang|ld.lld|make|python|kconfig' | cut -c1-150 | head -12; free -m; df -h /tmp; } > log.txt
+              git add . && git -c user.name=build -c user.email=build@localhost commit -qm log --amend 2>/dev/null || git -c user.name=build -c user.email=build@localhost commit -qm log
+              git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" gravel-log
+          done) & watcher=$!
           kernels/gravel/build.sh /tmp/k /tmp/gravel > /tmp/build.log 2>&1 && ok=1 || ok=0
+          kill $watcher
           tail -30 /tmp/build.log
           [ $ok = 1 ] && exit 0
           echo "::error title=build::$(grep -E 'error:|Error [0-9]|undefined|warning: .*override' /tmp/build.log | head -20 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')"
