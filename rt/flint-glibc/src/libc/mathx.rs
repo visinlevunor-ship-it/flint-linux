@@ -959,3 +959,8 @@ unsafe extern "C" fn strfroml() {
 pub fn to_double(x: X87) -> f64 {
     narrow(false, |c, to| num::add(c, to(x), num::zero(x.split().neg)))
 }
+
+/// A function without errno, for libmvec.
+pub fn quietly<T: Real>(f: fn(&mut Ctx, Num) -> Num, x: T) -> T {
+    T::join(flagged(T::F, |c| f(c, x.split())).0)
+}

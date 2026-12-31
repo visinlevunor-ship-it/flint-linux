@@ -11,11 +11,15 @@ LD=$(readlink -f "${1:?usage: run.sh LD_FLINT.SO [NAME...]}")
 shift
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-[ $# -gt 0 ] || set -- $(cd "$HERE" && ls ./*.c | sed 's|^\./||; s|\.c$||') math
+[ $# -gt 0 ] || set -- $(cd "$HERE" && ls ./*.c | sed 's|^\./||; s|\.c$||') math vector
 bad=0
 for name in "$@"; do
     src=$HERE/$name.c
     compare="diff -u"
+    if [ "$name" = vector ]; then
+        src=$WORK/vector.c
+        "$HERE/vector.py" > "$src"
+    fi
     if [ "$name" = math ]; then
         src=$WORK/math.c
         "$HERE/mathgen.py" > "$src"
@@ -23,7 +27,7 @@ for name in "$@"; do
     fi
     flags="-std=gnu17 -O1 -fno-builtin -w -Wno-deprecated-declarations"
     # shellcheck disable=SC2086
-    cc $flags -o "$WORK/real" "$src" -lm -lresolv 2> "$WORK/cc" || {
+    cc $flags -o "$WORK/real" "$src" -lm -lmvec -lresolv 2> "$WORK/cc" || {
         cat "$WORK/cc"
         bad=1
         echo "FAIL $name (does not compile)"
@@ -31,7 +35,7 @@ for name in "$@"; do
         continue
     }
     # shellcheck disable=SC2086
-    cc $flags -o "$WORK/flint" "$src" -lm -lresolv -Wl,--dynamic-linker="$LD" 2>/dev/null
+    cc $flags -o "$WORK/flint" "$src" -lm -lmvec -lresolv -Wl,--dynamic-linker="$LD" 2>/dev/null
     code=0
     (cd "$WORK" && timeout 60 ./real > real.out 2>&1) || code=$?
     echo "exit $code" >> "$WORK/real.out"

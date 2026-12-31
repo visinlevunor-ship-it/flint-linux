@@ -931,6 +931,10 @@ pub unsafe extern "C" fn getnameinfo(sa: *const u8, salen: u32, host: *mut c_cha
 #[repr(C, align(8))]
 pub struct ResState([u8; 568]);
 
+/// _res.options
+pub unsafe fn options(st: *const ResState) -> u64 {
+    st.cast::<u64>().add(1).read_unaligned()
+}
 static mut RES: ResState = ResState([0; 568]);
 
 #[no_mangle]
