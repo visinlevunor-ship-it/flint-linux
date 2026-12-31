@@ -11,6 +11,10 @@ package manager, networking, TLS, installer) is Flint's own code.
 ![version](https://img.shields.io/badge/version-1.2-orange)
 ![status](https://img.shields.io/badge/status-early%20development-yellow)
 
+<img src="docs/assets/flint.gif" alt="Flint boots, installs fastfetch and runs it" width="720">
+
+*In real time, in QEMU: boot, log in, `pkg install fastfetch`, `fastfetch`.*
+
 </div>
 
 ---

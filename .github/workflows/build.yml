@@ -71,6 +71,11 @@ jobs:
     if: github.ref != 'refs/heads/ci/glibc'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    # Three machines, so that nobody waits for the slowest. The first one also packs the images.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [boot, ventoy, wifi]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install tools
@@ -104,18 +109,19 @@ jobs:
           sudo chmod 666 /dev/kvm
           echo "nameserver ::1" | sudo tee -a /etc/resolv.conf
       - name: Test a session over the serial console
+        if: matrix.part == 'wifi'
         run: KERNEL=$(ls build/linux/kernel/boot/vmlinuz-*) ACCEL=-enable-kvm tests/qemu/session.py
-      - name: Join WPA2 and WPA3 networks
-        if: ${{ !cancelled() }}
+      - name: Join Wi-Fi networks (WPA2, WPA3, enterprise)
+        if: ${{ !cancelled() && matrix.part == 'wifi' }}
         run: ACCEL=-enable-kvm tests/qemu/wifi.py
       - name: Boot the live image
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'boot' }}
         run: ACCEL=-enable-kvm tests/qemu/liveboot.py target/flint-live.img target/img.ppm
       - name: Boot the live ISO
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'boot' }}
         run: ACCEL=-enable-kvm tests/qemu/liveboot.py target/flint-live.iso target/iso.ppm
       - name: Boot the persistent image from a USB stick, twice
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'boot' }}
         run: |
           cp --sparse=always target/flint-persistent.img /tmp/stick.img
           for mark in write found; do
@@ -123,25 +129,26 @@ jobs:
           done
           rm /tmp/stick.img
       - name: Live ISO on Ventoy
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'ventoy' }}
         run: ACCEL=-enable-kvm tests/qemu/ventoy.sh target/flint-live.iso gone target/ventoy-live-iso.ppm
       - name: Live img on Ventoy
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'ventoy' }}
         run: ACCEL=-enable-kvm tests/qemu/ventoy.sh target/flint-live.img gone target/ventoy-live-img.ppm
       - name: Persistent ISO on Ventoy
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'ventoy' }}
         run: ACCEL=-enable-kvm tests/qemu/ventoy.sh target/flint-persistent.iso found target/ventoy-persistent-iso.ppm
       - name: Persistent img on Ventoy
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'ventoy' }}
         run: ACCEL=-enable-kvm tests/qemu/ventoy.sh target/flint-persistent.img found target/ventoy-persistent-img.ppm
       - name: Keep pictures of a failed boot
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: failed-boot
+          name: failed-${{ matrix.part }}
           path: target/*.ppm
           if-no-files-found: ignore
       - name: Package
+        if: matrix.part == 'boot'
         run: |
           v=$(cat VERSION)
           mkdir dist
@@ -152,12 +159,41 @@ jobs:
           # Mostly empty room, and over GitHub's 2 GB limit: zipped, which every system opens.
           for f in *-persistent.*; do zip -q -m "$f.zip" "$f"; done
           sha256sum -- * > SHA256SUMS
+          echo "::notice title=sizes::$(du -m -- * | tr '\n\t' ', ')"
+      - name: Package the system for flint-update
+        if: matrix.part == 'boot' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/ci/v1.2')
+        run: image/build-system-packages.sh "$PWD/system" && ls -l system
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.part == 'boot' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/ci/v1.2')
+        with:
+          name: system-packages
+          path: system/
+          compression-level: 0
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.part == 'boot'
         with:
           name: images
           path: dist/
           compression-level: 0
           retention-days: 7
+
+  system-packages:
+    # Not signed: that happens on the maintainer's computer, which fetches them from this branch.
+    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/ci/v1.2'
+    needs: [test, image]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: system-packages
+          path: system
+      - run: |
+          cd system
+          git init -q -b system-packages && git add . && git -c user.name=build -c user.email=build@localhost commit -qm "System packages of $GITHUB_SHA"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" system-packages
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

@@ -100,6 +100,7 @@ pub unsafe extern "C" fn _IO_file_attach(f: *mut FILE, fd: c_int) -> *mut FILE {
         return ptr::null_mut();
     }
     (*f).fileno = fd;
+    // The flag says not to close it later, but nothing in glibc looks at that.
     (*f).flags = (*f).flags & !(F_NO_READS | F_NO_WRITES) | F_KEEP_FD;
     let e = fl::errno::get();
     if raw_seek(f, 0, 1) < 0 && fl::errno::get() != 29 {
@@ -119,7 +120,7 @@ pub unsafe extern "C" fn _IO_file_close_it(f: *mut FILE) -> c_int {
     }
     let a = if (*f).flags & F_CURRENTLY_PUTTING != 0 { flush_out(f) } else { 0 };
     _IO_unsave_markers(f);
-    let b = if (*f).flags & F_KEEP_FD != 0 { 0 } else { _IO_file_close(f) };
+    let b = _IO_file_close(f);
     free_buffer(f);
     unlink(f);
     (*f).flags = (*f).flags & !(F_CURRENTLY_PUTTING | F_EOF | F_ERR) | F_NO_READS | F_NO_WRITES;
@@ -162,9 +163,7 @@ pub unsafe extern "C" fn _IO_file_finish(f: *mut FILE, d: c_int) {
         if (*f).flags & F_CURRENTLY_PUTTING != 0 {
             flush_out(f);
         }
-        if (*f).flags & F_KEEP_FD == 0 {
-            _IO_file_close(f);
-        }
+        _IO_file_close(f);
     }
     _IO_default_finish(f, d);
 }

@@ -682,6 +682,9 @@ pub unsafe extern "C" fn __underflow(f: *mut FILE) -> c_int {
 
 #[no_mangle]
 pub unsafe extern "C" fn __overflow(f: *mut FILE, c: c_int) -> c_int {
+    if (*own(f)).wide == 0 {
+        (*own(f)).wide = -1;
+    }
     if (*own(f)).kind == Kind::Str {
         return super::iofile::_IO_str_overflow(f, c);
     }

@@ -275,14 +275,14 @@ pub unsafe extern "C" fn sysconf(name: c_int) -> c_long {
         116 => u32::MAX as c_long,
         118 => 65_535,
         119 => 4_096,                           // NL_ARGMAX
-        185 | 187..=197 => cache(name - 185),
+        185 | 187..=196 => cache(name - 185),
         // _SC_MINSIGSTKSZ and _SC_SIGSTKSZ: a signal's frame holds all registers there are.
         249 | 250 => {
             let least = getauxval(51).max(2048) as c_long;
             if name == 249 { least } else { least * 4 }
         }
         // Known, but without a limit, or not there: -1, and errno is left alone.
-        0..=240 | 242..=246 => -1,
+        0..=40 | 43..=199 | 235..=240 | 242..=246 => -1,
         _ => {
             errno::set(errno::EINVAL);
             -1

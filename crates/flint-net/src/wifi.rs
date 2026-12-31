@@ -594,6 +594,11 @@ pub fn manage(link: &Link, stop: &AtomicBool) {
                 if want.as_deref() == Some(&bss.ssid[..]) {
                     let _ = fs::remove_file(WANT);
                 }
+                if !request.is_empty() {
+                    // `net` is waiting for this answer: leave it there long enough to be read, even
+                    // if the signal that came with the request arrives only now.
+                    nap(Duration::from_secs(1), stop);
+                }
                 wait_reload(reload, Duration::from_secs(5), stop);
                 continue;
             }

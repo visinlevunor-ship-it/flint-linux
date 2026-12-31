@@ -40,7 +40,8 @@ want() {
     grep -Eq "$1" "$W/out" || { bad=1; echo "::error title=gdb on flint-glibc::no '$1' in: $(tail -n 40 "$W/out" | cut -c1-200 | tr '\n' '~' | sed 's/%/%25/g; s/~/%0A/g')"; }
 }
 want 'Using host libthread_db'
-want 'Thread 0x[0-9a-f]+ \(LWP [0-9]+\).*hit Breakpoint'
+want 'Thread 0x[0-9a-f]+ \(LWP [0-9]+\)'
+want 'hit Breakpoint 1, here \(n=2\)'
 want '^\$[0-9]+ = 100$'
 want '^\$[0-9]+ = 200$'
 want '^\$[0-9]+ = 300$'
