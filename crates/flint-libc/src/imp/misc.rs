@@ -276,9 +276,7 @@ pub unsafe extern "C" fn sysconf(name: c_int) -> c_long {
         118 => 65_535,
         119 => 4_096,                           // NL_ARGMAX
         185 | 187..=196 => cache(name - 185),
-        // glibc never asks an AMD processor for a fourth level.
-        #[cfg(target_arch = "x86_64")]
-        197 if core::arch::x86_64::__cpuid(0).ecx != 0x444d_4163 => cache(12),
+        197 => cache(12), // without a fourth level glibc says 0 or -1, depending on the processor
         // _SC_MINSIGSTKSZ and _SC_SIGSTKSZ: a signal's frame holds all registers there are.
         249 | 250 => {
             let least = getauxval(51).max(2048) as c_long;

@@ -21,7 +21,7 @@ package manager, networking, TLS, installer) is Flint's own code.
 
 ## Why Flint
 
-- **Light.** Under 90 MB used after boot in QEMU (`free`), most of it the Linux kernel; Flint's
+- **Light.** About 160 MB after boot, as fastfetch counts it in QEMU, most of it the Linux kernel; Flint's
   own processes take under 4 MB. Real hardware with GPU and Wi-Fi drivers will use more. The
   base system is one static binary, `/bin/flint` (plus `su` and `passwd`).
 - **No musl, no glibc.** Flint's programs run on **flint-libc**, its own C library, written in
