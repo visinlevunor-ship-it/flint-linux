@@ -199,7 +199,7 @@ jobs:
           for k in ubuntu zen lts; do [ ! -d /tmp/linux-$k ] || target/release/pkg build /tmp/linux-$k system; done
           for f in system/linux-*.fpk; do
             mb=$(du -m "$f" | cut -f1)
-            [ "$mb" -lt 95 ] || { echo "::warning::$f is $mb MB, more than GitHub takes"; rm "$f"; }
+            [ "$mb" -lt 99 ] || { echo "::warning::$f is $mb MB, more than GitHub takes"; rm "$f"; }
           done
           ls system/linux-ubuntu-*.fpk
           echo "::notice title=kernels::$(du -m system/linux-*.fpk | tr '\n\t' ', ')"
