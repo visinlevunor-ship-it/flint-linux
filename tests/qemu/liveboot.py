@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Boot a finished live image through UEFI in QEMU, exactly as it is released.
+
+Picks the "also on serial port" entry in Flint's boot menu, logs in on the screen's console
+with a (virtual) keyboard, and has the shell report back over the serial port. That covers
+flint-boot, the kernel, init, login, the boot partition, and a network driver loaded from it.
+
+  tests/qemu/liveboot.py target/flint-live.img [SCREENSHOT.ppm]    (the picture is for failures)
+
+Environment: OVMF_CODE, OVMF_VARS (UEFI firmware), QEMU, ACCEL (e.g. -enable-kvm),
+SLOW (timeout multiplier, default 1).
+"""
+import os, re, shutil, socket, subprocess, sys, tempfile, time
+
+IMAGE = sys.argv[1] if len(sys.argv) > 1 else sys.exit("usage: liveboot.py IMAGE")
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+VERSION = open(os.path.join(ROOT, "VERSION")).read().strip()
+CODE = os.environ.get("OVMF_CODE", "/usr/share/OVMF/OVMF_CODE_4M.fd")
+VARS = os.environ.get("OVMF_VARS", "/usr/share/OVMF/OVMF_VARS_4M.fd")
+SLOW = float(os.environ.get("SLOW", "1"))
+KEYS = {" ": "spc", "\n": "ret", "-": "minus", "/": "slash", ".": "dot", ";": "semicolon",
+        ">": "shift-dot", "$": "shift-4", "(": "shift-9", ")": "shift-0"}
+
+work = tempfile.mkdtemp(prefix="flint-liveboot-")
+log, mon = os.path.join(work, "serial.log"), os.path.join(work, "monitor")
+shutil.copy(VARS, os.path.join(work, "vars.fd"))
+p = subprocess.Popen(
+    [os.environ.get("QEMU", "qemu-system-x86_64"), "-machine", "q35", "-m", "1G", "-display", "none",
+     "-no-reboot", "-serial", f"file:{log}", "-monitor", f"unix:{mon},server,nowait",
+     "-drive", f"if=pflash,format=raw,readonly=on,file={CODE}",
+     "-drive", f"if=pflash,format=raw,file={work}/vars.fd",
+     "-drive", f"file={IMAGE},format=raw,snapshot=on",
+     "-nic", "user,model=e1000e"] + os.environ.get("ACCEL", "").split())
+
+
+def serial():
+    try:
+        return open(log, "rb").read().decode("utf-8", "replace").replace("\r", "")
+    except FileNotFoundError:
+        return ""
+
+
+def expect(pattern, timeout):
+    end = time.time() + timeout * SLOW
+    while time.time() < end:
+        if re.search(pattern, serial()):
+            return
+        if p.poll() is not None:
+            raise AssertionError(f"qemu exited while waiting for {pattern!r}")
+        time.sleep(0.2)
+    raise AssertionError(f"timeout waiting for {pattern!r}")
+
+
+def monitor(*commands):
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(mon)
+    for c in commands:
+        s.sendall(c.encode() + b"\n")
+        time.sleep(0.12)
+    s.close()
+
+
+def type_keys(text):
+    monitor(*("sendkey " + KEYS.get(c, f"shift-{c.lower()}" if c.isupper() else c) for c in text))
+
+
+def report(command, pattern, timeout):
+    """Type COMMAND on tty1 until its output shows up on the serial port."""
+    for _ in range(4):
+        type_keys(f"{command} >/dev/ttyS0\n")
+        try:
+            return expect(pattern, timeout / 4)
+        except AssertionError:
+            if p.poll() is not None:
+                raise
+    raise AssertionError(f"no {pattern!r} from {command!r}")
+
+
+try:
+    expect(r"Up/Down to choose", 60)
+    monitor("sendkey 3")  # the menu entry with the serial port
+    expect(rf"Flint Linux {re.escape(VERSION)}", 90)
+    print("ok   flint-boot, kernel and init start", flush=True)
+    time.sleep(15 * SLOW)  # drivers load, then login starts on tty1
+    type_keys("root\n"); time.sleep(2 * SLOW)
+    type_keys("flint\n"); time.sleep(3 * SLOW)
+    report("echo uid-$(id -u)-end", r"uid-0-end", 24)
+    print("ok   root logs in on the console", flush=True)
+    report("ls /boot/FLINT", r"DRIVERS", 24)
+    print("ok   the boot partition is mounted", flush=True)
+    report("cat /proc/net/route", r"\n(eth|en)\w*\s+00000000\s", 40)
+    print("ok   network driver loaded, DHCP gave a default route", flush=True)
+    type_keys("poweroff\n")
+    p.wait(60 * SLOW)
+    print("ok   poweroff\n\nLIVE IMAGE BOOTS")
+except (AssertionError, subprocess.TimeoutExpired) as e:
+    print(f"\nFAILED: {e}\n---- end of serial log ----\n" + "\n".join(serial().splitlines()[-60:]))
+    if p.poll() is None and len(sys.argv) > 2:
+        monitor(f"screendump {os.path.abspath(sys.argv[2])}")
+        time.sleep(1)
+    p.kill()
+    sys.exit(1)
+finally:
+    shutil.rmtree(work, ignore_errors=True)
