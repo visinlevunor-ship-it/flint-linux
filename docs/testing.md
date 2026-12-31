@@ -52,6 +52,9 @@ Every release was also checked in QEMU with OVMF.
 - `tests/glibc`: the same programs on the real glibc and on flint-glibc, compared line by line (the
   math functions on 491,000 inputs), and gdb debugging threads, all of it running on flint-glibc
 - secure time from Cloudflare's server
+- `flint-install` from all four images, onto an empty disk and beside partitions laid out like
+  Windows' (they stay byte for byte the same), then starting from that disk (`tests/qemu/install.py`,
+  since just after the release)
 
 **1.1** (flint-glibc):
 - `flint-update` from a Flint 1.0 image to 1.1 over a signed repository: the base system,
