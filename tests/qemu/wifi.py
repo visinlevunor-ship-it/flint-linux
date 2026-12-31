@@ -94,7 +94,7 @@ def try_network(m, name):
     m.run(f"AP=/opt/ap; $AP/ld-linux-x86-64.so.2 --library-path $AP $AP/hostapd -B -P /run/ap.pid $AP/{name}.conf; echo ap-$?-end", r"ap-\d+-end")
     if not m.text[:m.at].endswith("ap-0-end"):
         raise AssertionError("hostapd did not start")
-    got = m.run(f"net wifi connect {name} {password}", rf"{OK}|net: {name}: [^\n]*|net: [^\n]*", 60)
+    got = m.run(f"net wifi connect {name} {password}", rf"{OK}|\nnet: [^\n]*\n", 60)
     if want not in got:
         raise AssertionError(f"expected {want!r}, got {got!r}")
     if want == OK:

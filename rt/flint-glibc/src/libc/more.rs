@@ -1082,17 +1082,20 @@ pub unsafe extern "C" fn argz_add_sep(z: *mut *mut c_char, n: *mut size_t, s: *c
     if e != 0 {
         return e;
     }
-    // Separators end a string; several in a row (or one at the start) count as one.
-    let (mut to, mut last) = (start, 0u8);
-    for i in start..*n {
+    // Separators end a string; several in a row count as one, and the end of `s` as another.
+    let mut to = start;
+    for i in start..*n - 1 {
         let c = *(*z).add(i);
-        let c = if c == sep as u8 { 0 } else { c };
-        if c != 0 || last != 0 {
+        if c != sep as u8 {
             *(*z).add(to) = c;
             to += 1;
+        } else if to > 0 && *(*z).add(to - 1) != 0 {
+            *(*z).add(to) = 0;
+            to += 1;
         }
-        last = c;
     }
+    *(*z).add(to) = 0;
+    to += 1;
     *n = to;
     0
 }
@@ -1165,13 +1168,15 @@ pub unsafe extern "C" fn argz_replace(z: *mut *mut c_char, n: *mut size_t, s: *c
     let old = core::slice::from_raw_parts(*z, if (*z).is_null() { 0 } else { *n });
     let mut out = alloc::vec::Vec::with_capacity(*n);
     let mut i = 0;
-    let mut hits = 0;
+    let (mut hits, mut counted) = (0, false); // strings changed, and whether this one is counted
     while i < old.len() {
         if old[i..].starts_with(from) {
             out.extend_from_slice(to);
             i += from.len();
-            hits += 1;
+            hits += u32::from(!counted);
+            counted = true;
         } else {
+            counted &= old[i] != 0;
             out.push(old[i]);
             i += 1;
         }
@@ -1383,7 +1388,7 @@ pub unsafe extern "C" fn a64l(s: *const c_char) -> c_long {
         let Some(v) = BASE64.iter().position(|b| b == c) else { break };
         r |= (v as u32) << (6 * i);
     }
-    c_long::from(r as i32)
+    c_long::from(r)
 }
 #[no_mangle]
 pub unsafe extern "C" fn l64a(n: c_long) -> *mut c_char {
@@ -1656,7 +1661,8 @@ pub unsafe extern "C" fn execveat(d: c_int, p: *const c_char, argv: *const *cons
 #[no_mangle]
 pub unsafe extern "C" fn isfdtype(fd: c_int, kind: c_int) -> c_int {
     let mut st = [0u64; 18];
-    if ret_i(sc2(5, fd as usize, st.as_mut_ptr() as usize)) < 0 {
+    // Like glibc's, this leaves errno alone.
+    if sc2(5, fd as usize, st.as_mut_ptr() as usize) != 0 {
         return -1;
     }
     c_int::from(st[3] as u32 & 0o170000 == kind as u32)
@@ -1747,7 +1753,7 @@ pub unsafe extern "C" fn adjtime(delta: *const [i64; 2], old: *mut [i64; 2]) -> 
 }
 #[no_mangle]
 pub unsafe extern "C" fn tempnam(dir: *const c_char, prefix: *const c_char) -> *mut c_char {
-    let usable = |d: *const c_char| !d.is_null() && *d != 0 && ret_i(sc2(21, d as usize, 3)) == 0;
+    let usable = |d: *const c_char| !d.is_null() && *d != 0 && is_directory(d);
     let e = fl::errno::get();
     let env = getenv(b"TMPDIR\0".as_ptr());
     let dir = [env.cast_const(), dir, b"/tmp\0".as_ptr()].into_iter().find(|d| usable(*d)).unwrap_or(b"/tmp\0".as_ptr());
@@ -1760,6 +1766,10 @@ pub unsafe extern "C" fn tempnam(dir: *const c_char, prefix: *const c_char) -> *
     name.push(b'/');
     name.extend_from_slice(prefix);
     unused_name(&mut name).map_or(ptr::null_mut(), |()| strdup(name.as_ptr()))
+}
+unsafe fn is_directory(p: *const c_char) -> bool {
+    let mut st = [0u64; 18];
+    sc2(4, p as usize, st.as_mut_ptr() as usize) == 0 && st[3] as u32 & 0o170000 == 0o040000
 }
 /// Add six random characters and a NUL so that no such file exists.
 unsafe fn unused_name(name: &mut alloc::vec::Vec<u8>) -> Option<()> {
