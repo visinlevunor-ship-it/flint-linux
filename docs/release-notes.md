@@ -34,7 +34,6 @@ You need a 64-bit UEFI PC with Secure Boot turned off. Log in as `root` with the
 - **`pkg config`** changes how programs look while they run: `pkg config dwm install theme ocean`, `pkg config dwm set gaps 10`, colors, gradients and wallpaper. If you mistype a command, `pkg` asks whether you meant the right one. [All of it](https://github.com/visinlevunor-ship-it/flint-linux/blob/main/docs/config.md).
 - **150 new programs** in the package repository, built from source on GitHub. 1.2 can install them too.
 - **Other kernels:** `pkg kernels install ubuntu` (or `zen`, `lts`) adds one to the boot menu.
-- **Smaller images:** the live `.img` is about 300 MB, 50 MB less than before.
 - `pkg upgrade` copes with files that moved from one package to another.
 
 ## Updating from 1.2
