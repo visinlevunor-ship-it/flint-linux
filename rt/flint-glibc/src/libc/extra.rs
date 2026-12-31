@@ -25,8 +25,12 @@ pub unsafe extern "C" fn confstr(name: c_int, buf: *mut c_char, len: size_t) -> 
         // programs (Java among them) parse these: speak glibc's
         CS_GNU_LIBC_VERSION => b"glibc 2.39",
         CS_GNU_LIBPTHREAD_VERSION => b"NPTL 2.39",
-        // the *_CFLAGS / *_LDFLAGS / *_LIBS strings for the programming environments: empty
-        1 | 4..=7 | 1000..=1150 => b"",
+        // Which programming environments there are
+        1 => b"POSIX_V6_LP64_OFF64",
+        4 => b"XBS5_LP64_OFF64",
+        5 => b"POSIX_V7_LP64_OFF64",
+        // the *_CFLAGS / *_LDFLAGS / *_LIBS strings for them: empty
+        6 | 7 | 1000..=1150 => b"",
         _ => {
             fl::errno::set(22);
             return 0;

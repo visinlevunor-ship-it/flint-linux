@@ -218,15 +218,35 @@ pub unsafe extern "C" fn sysconf(name: c_int) -> c_long {
             -1
         }
     };
+    // As glibc 2.39 answers on x86-64
     match name {
-        0 => 131_072 * 16,                                       // _SC_ARG_MAX
+        0 => (rlimit(3) / 4).max(131_072),                       // _SC_ARG_MAX: a quarter of the stack
         1 => rlimit(6),                                          // _SC_CHILD_MAX (RLIMIT_NPROC)
         2 => 100,                                                // _SC_CLK_TCK
         3 => 65_536,                                             // _SC_NGROUPS_MAX
         4 => rlimit(7),                                          // _SC_OPEN_MAX (RLIMIT_NOFILE)
+        5 => 16,                                                 // _SC_STREAM_MAX
+        7 | 8 => 1,                                              // _SC_JOB_CONTROL, _SC_SAVED_IDS
+        // POSIX options this system has
+        9..=22 | 29 | 46..=48 | 51 | 52 | 67 | 68 | 77..=82 | 95 | 96 | 132 | 133 | 137..=139 | 149 | 153 | 154 | 159 | 164 | 235 | 236 => 200_809,
+        25 => 20,                               // _SC_AIO_PRIO_DELTA_MAX
+        26 | 33 | 87 => i32::MAX as c_long,     // DELAYTIMER_MAX, SEM_VALUE_MAX, ATEXIT_MAX
+        28 => 32_768,                           // _SC_MQ_PRIO_MAX
         30 => start::PAGE_SIZE.load(Ordering::Relaxed) as c_long, // _SC_PAGESIZE
-        69 | 70 => -1,                                           // _SC_GETGR/GETPW_R_SIZE_MAX: no limit
-        83 | 84 => online_cpus(),                                // _SC_NPROCESSORS_CONF/ONLN
+        31 => 32,                               // _SC_RTSIG_MAX
+        34 => rlimit(11),                       // _SC_SIGQUEUE_MAX (RLIMIT_SIGPENDING)
+        36 | 38 => 99,                          // _SC_BC_BASE_MAX, _SC_BC_SCALE_MAX
+        37 | 43 | 45 | 120 => 2_048,            // BC_DIM_MAX, LINE_MAX, CHARCLASS_NAME_MAX, NL_LANGMAX
+        39 => 1_000,                            // _SC_BC_STRING_MAX
+        40 => 255,                              // _SC_COLL_WEIGHTS_MAX
+        42 => 32,                               // _SC_EXPR_NEST_MAX
+        44 | 110 | 113 => 32_767,               // RE_DUP_MAX, SSIZE_MAX, SHRT_MAX
+        60 | 69 | 70 | 74 => 1_024,             // IOV_MAX, GETGR/GETPW_R_SIZE_MAX, THREAD_KEYS_MAX
+        71 => 256,                              // _SC_LOGIN_NAME_MAX
+        72 => 32,                               // _SC_TTY_NAME_MAX
+        73 | 90 => 4,                           // THREAD_DESTRUCTOR_ITERATIONS, XOPEN_XCU_VERSION
+        75 => 16_384,                           // _SC_THREAD_STACK_MIN
+        83 | 84 => online_cpus(),               // _SC_NPROCESSORS_CONF/ONLN
         85 | 86 => {
             // _SC_PHYS_PAGES, _SC_AVPHYS_PAGES from sysinfo
             let mut si = [0u64; 14];
@@ -237,38 +257,32 @@ pub unsafe extern "C" fn sysconf(name: c_int) -> c_long {
             let bytes = if name == 85 { si[4] } else { si[5] } * unit; // totalram, freeram
             (bytes / start::PAGE_SIZE.load(Ordering::Relaxed) as u64) as c_long
         }
-        180 => 64, // _SC_HOST_NAME_MAX
-        5 => 16,                                // _SC_STREAM_MAX
-        6 => 6,                                 // _SC_TZNAME_MAX
-        7 | 8 => 1,                             // _SC_JOB_CONTROL, _SC_SAVED_IDS
-        // POSIX options this system has (as glibc reports them)
-        9..=22 | 29 | 46 | 68 | 77..=82 | 133 | 137..=139 | 149 | 153 | 154 | 164 | 235 | 236 => 200_809,
-        25 => 20,                               // _SC_AIO_PRIO_DELTA_MAX
-        26 | 33 | 87 => i32::MAX as c_long,     // DELAYTIMER_MAX, SEM_VALUE_MAX, ATEXIT_MAX
-        28 => 32_768,                           // _SC_MQ_PRIO_MAX
-        31 => 32,                               // _SC_RTSIG_MAX
-        34 => rlimit(11),                       // _SC_SIGQUEUE_MAX (RLIMIT_SIGPENDING)
-        36 | 38 => 99,                          // _SC_BC_BASE_MAX, _SC_BC_SCALE_MAX
-        37 => 2_048,                            // _SC_BC_DIM_MAX
-        39 => 1_000,                            // _SC_BC_STRING_MAX
-        40 => 255,                              // _SC_COLL_WEIGHTS_MAX
-        42 => 32,                               // _SC_EXPR_NEST_MAX
-        43 | 45 => 2_048,                       // _SC_LINE_MAX, _SC_CHARCLASS_NAME_MAX
-        44 => 32_767,                           // _SC_RE_DUP_MAX
-        60 => 1_024,                            // _SC_IOV_MAX
-        71 => 256,                              // _SC_LOGIN_NAME_MAX
-        72 => 32,                               // _SC_TTY_NAME_MAX
-        73 => 4,                                // _SC_THREAD_DESTRUCTOR_ITERATIONS
-        74 => 1_024,                            // _SC_THREAD_KEYS_MAX
-        75 => 16_384,                           // _SC_THREAD_STACK_MIN
+        88 => 8_192,                            // _SC_PASS_MAX
         89 => 700,                              // _SC_XOPEN_VERSION
-        185..=199 => cache(name - 185),
+        // XOPEN_UNIX, ENH_I18N, SHM, XPG2 to 4, LP64_OFF64, LEGACY, REALTIME(_THREADS), REGEXP, SHELL...
+        91 | 93 | 94 | 98..=100 | 127 | 129..=131 | 155 | 157 | 178 | 239 => 1,
+        101 => 8,                               // CHAR_BIT, and the other limits of C's types:
+        102 | 111 => 127,
+        103 | 112 => -128,
+        104 | 121..=124 => i32::MAX as c_long,
+        105 => i32::MIN as c_long,
+        106 | 180 => 64,                        // LONG_BIT, HOST_NAME_MAX
+        107 => 32,
+        108 => 16,
+        109 => 20,
+        114 => -32_768,
+        115 => 255,
+        116 => u32::MAX as c_long,
+        118 => 65_535,
+        119 => 4_096,                           // NL_ARGMAX
+        185 | 187..=197 => cache(name - 185),
         // _SC_MINSIGSTKSZ and _SC_SIGSTKSZ: a signal's frame holds all registers there are.
         249 | 250 => {
             let least = getauxval(51).max(2048) as c_long;
             if name == 249 { least } else { least * 4 }
         }
-        23 | 24 | 27 | 32 | 35 | 76 | 173 => -1, // no fixed limit (errno untouched)
+        // Known, but without a limit, or not there: -1, and errno is left alone.
+        0..=240 | 242..=246 => -1,
         _ => {
             errno::set(errno::EINVAL);
             -1

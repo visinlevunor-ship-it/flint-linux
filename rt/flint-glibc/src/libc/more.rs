@@ -1812,17 +1812,3 @@ pub unsafe extern "C" fn tmpnam(b: *mut c_char) -> *mut c_char {
     static mut NAME: [u8; 20] = [0; 20];
     tmpnam_r(if b.is_null() { ptr::addr_of_mut!(NAME).cast() } else { b })
 }
-#[no_mangle]
-pub unsafe extern "C" fn psiginfo(info: *const c_int, s: *const c_char) {
-    let sig = *info;
-    if !s.is_null() && *s != 0 {
-        fprintf(stderr, b"%s: \0".as_ptr(), s);
-    }
-    let name = strsignal(sig);
-    let pid = *info.add(4);
-    if strcmp(name, b"\0".as_ptr()) == 0 {
-        fprintf(stderr, b"Unknown signal %d\n\0".as_ptr(), sig);
-    } else {
-        fprintf(stderr, b"%s (%d %d %d)\n\0".as_ptr(), name, *info.add(2), pid, *info.add(5));
-    }
-}

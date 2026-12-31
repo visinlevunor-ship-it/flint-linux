@@ -1100,6 +1100,25 @@ pub unsafe fn relocate(d: *mut Dso, scope: &[*mut Dso]) -> Result<(), alloc::str
 }
 
 /// Constructors of `root` and its dependencies, dependencies first.
+/// Our own name in the list of objects: "libc.so.6" beside the interpreter the program asked for, as
+/// debuggers look for a libc, or else that interpreter.
+unsafe fn name_ourselves(me: *mut Dso, main: &Dso) {
+    for i in 0..main.phnum {
+        let ph = &*((main.phdr + i * 56) as *const Phdr);
+        if ph.p_type == 3 {
+            // PT_INTERP
+            let interp = fl::mem::cstr((main.base + ph.p_vaddr as usize) as *const u8);
+            let dir = &interp[..interp.iter().rposition(|c| *c == b'/').map_or(0, |i| i + 1)];
+            let mut path = [dir, b"libc.so.6\0"].concat();
+            if fl::sys::sc2(21 /* access */, path.as_ptr() as usize, 4) < 0 {
+                path = [interp, b"\0"].concat();
+            }
+            (*me).path = path;
+            (*me).l_name = (*me).path.as_ptr();
+        }
+    }
+}
+
 pub unsafe fn init_order(root: *mut Dso, out: &mut Vec<*mut Dso>, seen: &mut Vec<*mut Dso>) {
     if seen.contains(&root) {
         return;
@@ -1324,6 +1343,7 @@ pub unsafe extern "C" fn start(sp: *mut usize) -> StartResult {
         scan_phdrs(&mut d);
         parse_dynamic(&mut d);
         d.l_name = d.path.as_ptr();
+        name_ourselves(me, &d);
         main = Box::into_raw(d);
     }
     (*main).is_main = true;

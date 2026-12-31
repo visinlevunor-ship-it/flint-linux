@@ -86,6 +86,8 @@ if [ -f "$GLIBC" ]; then
     mkdir -p "$RFS/lib64"
     cp "$GLIBC" "$RFS/lib64/ld-linux-x86-64.so.2"
     chmod 755 "$RFS/lib64/ld-linux-x86-64.so.2"
+    # The same thing is their C library; debuggers look for it by name.
+    ln -sf ld-linux-x86-64.so.2 "$RFS/lib64/libc.so.6"
 else
     echo "note: no flint-glibc at $GLIBC; programs built for glibc won't run" >&2
     echo "      (build it with: rt/flint-glibc/build.sh rt/target/glibc)" >&2

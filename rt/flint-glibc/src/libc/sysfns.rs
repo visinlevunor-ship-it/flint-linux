@@ -722,7 +722,7 @@ pub unsafe extern "C" fn pathconf(p: CP, name: c_int) -> c_long {
         fl::errno::set(2);
         return -1;
     }
-    conf(name, |b| sc2(137, p as usize, b), |b| sc2(4, p as usize, b))
+    conf(name, |b| ret_i(sc2(137, p as usize, b)) as isize, |b| ret_i(sc2(4, p as usize, b)) as isize)
 }
 #[no_mangle]
 pub unsafe extern "C" fn fpathconf(fd: c_int, name: c_int) -> c_long {
@@ -730,7 +730,7 @@ pub unsafe extern "C" fn fpathconf(fd: c_int, name: c_int) -> c_long {
         fl::errno::set(9);
         return -1;
     }
-    conf(name, |b| sc2(138, fd as usize, b), |b| sc2(5, fd as usize, b))
+    conf(name, |b| ret_i(sc2(138, fd as usize, b)) as isize, |b| ret_i(sc2(5, fd as usize, b)) as isize)
 }
 /// A limit of a file or its file system: `statfs` and `stat` fill the buffer they get.
 unsafe fn conf(name: c_int, statfs: impl Fn(usize) -> isize, stat: impl Fn(usize) -> isize) -> c_long {
@@ -754,7 +754,8 @@ unsafe fn conf(name: c_int, statfs: impl Fn(usize) -> isize, stat: impl Fn(usize
             None => -1,
         },
         4 | 5 => 4096,
-        6 | 7 => 1,
+        6 | 20 => fs().map_or(-1, |_| 1),
+        7 => 1,
         8 => 0,
         9 | 11 | 12 | 14 | 15 | 19 => -1,
         10 => {
@@ -762,10 +763,10 @@ unsafe fn conf(name: c_int, statfs: impl Fn(usize) -> isize, stat: impl Fn(usize
             let kind = if stat(b.as_mut_ptr() as usize) < 0 { 0 } else { b[3] as u32 & 0o170000 };
             if matches!(kind, 0o100000 | 0o60000) { 1 } else { -1 }
         }
-        13 => 64,
+        // ext4, btrfs, xfs, f2fs, jfs, udf, ntfs, reiserfs: files longer than 4 GB
+        13 => fs().map_or(-1, |b| if matches!(b[0], 0xef53 | 0x9123_683e | 0x5846_5342 | 0xf2f5_2010 | 0x3153_464a | 0x1501_3346 | 0x5346_544e | 0x5265_4973) { 64 } else { 32 }),
         16 => fs().map_or(-1, |b| b[1]),
         17 | 18 => fs().map_or(-1, |b| if b[9] != 0 { b[9] } else { b[1] }),
-        20 => 1,
         _ => {
             fl::errno::set(22);
             -1

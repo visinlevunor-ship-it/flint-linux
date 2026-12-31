@@ -7,6 +7,10 @@ set -eu
 LD=$(readlink -f "$1")
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
+# On Flint both names are in /lib64; gdb looks for threads when it sees a libc.
+cp "$LD" "$W/ld-linux-x86-64.so.2"
+ln -s ld-linux-x86-64.so.2 "$W/libc.so.6"
+LD=$W/ld-linux-x86-64.so.2
 cat > "$W/t.c" <<'C'
 #include <pthread.h>
 #include <unistd.h>

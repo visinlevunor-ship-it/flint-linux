@@ -40,6 +40,7 @@ fn set_h(e: c_int) {
 #[no_mangle]
 pub unsafe extern "C" fn hstrerror(e: c_int) -> *const c_char {
     match e {
+        i32::MIN..=-1 => b"Resolver internal error\0".as_ptr(),
         0 => b"Resolver Error 0 (no error)\0".as_ptr(),
         HOST_NOT_FOUND => b"Unknown host\0".as_ptr(),
         TRY_AGAIN => b"Host name lookup failure\0".as_ptr(),

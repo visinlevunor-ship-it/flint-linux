@@ -310,7 +310,7 @@ pub fn retire_old_copies(lower: &Path, store: &Path, version: &str) -> io::Resul
     if last.trim() == version {
         return Ok(Vec::new());
     }
-    let mut paths: Vec<String> = ["init", "etc/os-release", "usr/lib/flint/version-nolibc", "lib64/ld-linux-x86-64.so.2"].map(String::from).to_vec();
+    let mut paths: Vec<String> = ["init", "etc/os-release", "usr/lib/flint/version-nolibc", "lib64/ld-linux-x86-64.so.2", "lib64/libc.so.6"].map(String::from).to_vec();
     for dir in ["bin", "sbin"] {
         if let Ok(rd) = fs::read_dir(lower.join(dir)) {
             paths.extend(rd.flatten().map(|e| format!("{dir}/{}", e.file_name().to_string_lossy())));

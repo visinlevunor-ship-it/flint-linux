@@ -573,6 +573,7 @@ pub unsafe extern "C" fn freeaddrinfo(mut a: *mut AddrInfo) {
     }
 }
 
+#[cfg(not(feature = "glibc"))]
 #[no_mangle]
 pub unsafe extern "C" fn gai_strerror(e: c_int) -> *const c_char {
     let m: &'static [u8] = match e {
