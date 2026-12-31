@@ -1,0 +1,2 @@
+# The build of linux-gravel that Flint's images use (image/fetch-kernel.sh): SHA-256 and file, on the branch
+# gravel-kernel. .github/workflows/publish-kernel.yml puts it there and says what to write here.

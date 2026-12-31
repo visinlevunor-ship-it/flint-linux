@@ -100,8 +100,11 @@ fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The desktop's packages on the image (image/fetch-packages.sh)
+const ON_IMAGE: &str = "/boot/FLINT/PACKAGES";
+
 /// Put the desktop on the new system, whose changed files are at `upper`. The packages come from the
-/// repositories this system knows. An error leaves an installation without a desktop, which works.
+/// image and the repositories this system knows, whichever has the newer one. An error leaves an installation without a desktop, which works.
 pub fn install(c: &Choice, upper: &Path) -> Result<(), String> {
     // pkg reads the repositories and the keys it trusts from the system it installs on. There they are
     // in the base system, below `upper`: lend it copies, and take them away again, so that they never
@@ -118,13 +121,18 @@ pub fn install(c: &Choice, upper: &Path) -> Result<(), String> {
         }
     }
     let root = upper.display().to_string();
-    let argv: Vec<String> = ["pkg", "--root", &root, "install"].iter().chain(c.packages).map(|s| s.to_string()).collect();
+    let mut argv = vec!["pkg", "--root", &root];
+    if Path::new(ON_IMAGE).join("INDEX").is_file() {
+        argv.extend(["--repo", ON_IMAGE]);
+    }
+    argv.push("install");
+    let argv: Vec<String> = argv.iter().chain(c.packages).map(|s| s.to_string()).collect();
     let status = flint_pkg::main(argv);
     for l in lent {
         let _ = if l.is_dir() { fs::remove_dir_all(&l) } else { fs::remove_file(&l) };
     }
     if status != 0 {
-        return Err("its packages could not be installed (they come from the internet)".into());
+        return Err("its packages could not be installed".into());
     }
     if let Some(t) = &c.theme {
         settings::system_theme(upper, t)?;

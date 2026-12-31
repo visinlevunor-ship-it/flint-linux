@@ -1,0 +1,40 @@
+# Puts the newest linux-gravel that passed its tests (kernel.yml) on the branch gravel-kernel, where
+# image/fetch-kernel.sh gets it, and says which line goes into kernels/gravel/built.
+name: Publish the kernel
+
+on:
+  push:
+    branches: [ci/publish-kernel]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  FROM: ci/gravel-patches
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Get it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          run=$(gh run list -w kernel.yml -b "$FROM" -s success -L 1 --json databaseId -q '.[0].databaseId')
+          [ -n "$run" ] || { echo "::error::no build of $FROM passed"; exit 1; }
+          gh run download "$run" -n linux-gravel -D gravel
+      - name: Pack and publish
+        run: |
+          v=$(ls gravel/lib/modules)
+          mkdir out
+          tar -C gravel --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -cf - boot lib | zstd -q -19 -T0 -o "out/linux-$v.tar.zst"
+          cd out
+          mb=$(du -m "linux-$v.tar.zst" | cut -f1)
+          [ "$mb" -lt 95 ] || { echo "::error::$mb MB, more than GitHub takes"; exit 1; }
+          git init -q -b gravel-kernel && git add . && git -c user.name=build -c user.email=build@localhost commit -qm "Linux $v"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" gravel-kernel
+          echo "::notice title=kernels/gravel/built::$(sha256sum "linux-$v.tar.zst") ($mb MB)"

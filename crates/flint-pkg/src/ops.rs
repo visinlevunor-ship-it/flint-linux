@@ -28,6 +28,8 @@ pub struct Ctx {
     pub root: PathBuf,
     pub force: bool,
     pub db: Db,
+    /// Packages upgraded later in the same run: files may move out of them.
+    pub later: HashSet<String>,
 }
 
 /// Exclusive lock for commands that change the system.
@@ -225,7 +227,7 @@ pub fn install_step(ctx: &Ctx, step: &Step, old: Option<&Installed>, notes: &mut
             continue;
         }
         match owner_of.get(rel.as_str()) {
-            Some(o) if *o != control.name => return Err(format!("/{rel} is already owned by package {o}")),
+            Some(o) if *o != control.name && !ctx.later.contains(o) => return Err(format!("/{rel} is already owned by package {o}")),
             Some(_) => {}
             None => {
                 if meta.is_some() && !old_files.contains_key(rel.as_str()) && !ctx.force {
@@ -345,9 +347,14 @@ pub fn install_step(ctx: &Ctx, step: &Step, old: Option<&Installed>, notes: &mut
     // 5. Upgrade: remove what the new version no longer has.
     if let Some(o) = old {
         let new_paths: HashSet<&str> = records.iter().map(|r| r.path.as_str()).collect();
+        // Files that moved to a package upgraded before this one are that package's now.
+        let mut moved: HashSet<String> = HashSet::new();
+        for i in ctx.db.all()?.iter().filter(|i| i.control.name != control.name) {
+            moved.extend(i.files.iter().filter(|f| f.kind != 'd').map(|f| f.path.clone()));
+        }
         let mut dirs: Vec<&String> = Vec::new();
         for f in &o.files {
-            if new_paths.contains(f.path.as_str()) {
+            if new_paths.contains(f.path.as_str()) || moved.contains(&f.path) {
                 continue;
             }
             if f.kind == 'd' {

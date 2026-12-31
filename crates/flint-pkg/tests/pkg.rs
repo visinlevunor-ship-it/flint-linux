@@ -225,6 +225,26 @@ fn tampered_repository_package_is_refused() {
 }
 
 #[test]
+fn files_move_between_packages_upgraded_together() {
+    let e = Env::new();
+    e.publish("a", "name: a\nversion: 1\n", &[("fw/one", "1\n", 0o644), ("fw/to-b", "1\n", 0o644)]);
+    e.publish("b", "name: b\nversion: 1\n", &[("fw/two", "1\n", 0o644), ("fw/to-a", "1\n", 0o644)]);
+    e.pkg(&["install", "a", "b"]).ok();
+    e.publish("a", "name: a\nversion: 2\n", &[("fw/one", "2\n", 0o644), ("fw/to-a", "2\n", 0o644)]);
+    e.publish("b", "name: b\nversion: 2\n", &[("fw/two", "2\n", 0o644), ("fw/to-b", "2\n", 0o644)]);
+    e.pkg(&["upgrade"]).ok();
+    for f in ["one", "two", "to-a", "to-b"] {
+        assert_eq!(read(&e.root("fw").join(f)), "2\n", "{f}");
+    }
+    e.pkg(&["verify"]).ok();
+    assert!(e.pkg(&["owns", "/fw/to-a"]).ok().stdout.contains("a "));
+
+    // but not out of a package that stays as it is
+    e.publish("a", "name: a\nversion: 3\n", &[("fw/one", "3\n", 0o644), ("fw/two", "3\n", 0o644)]);
+    e.pkg(&["upgrade"]).fails("already owned by package b");
+}
+
+#[test]
 fn file_conflicts() {
     let e = Env::new();
     e.publish("a", "name: a\nversion: 1\n", &[("usr/bin/same", "a\n", 0o755)]);

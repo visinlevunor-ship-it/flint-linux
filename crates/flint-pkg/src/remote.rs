@@ -229,7 +229,9 @@ pub fn update(root: &Path, url: &str) -> Result<Updated, String> {
     let index = download(&format!("{url}/INDEX"), MAX_INDEX, "INDEX")?;
     let sig = download(&format!("{url}/INDEX.sig"), 4096, "INDEX.sig")?;
     let sig_text = String::from_utf8_lossy(&sig).into_owned();
-    let key = verify(&index, &sig_text, &keys).map_err(|e| format!("{url}: {e}"))?;
+    let key = verify(&index, &sig_text, &keys).map_err(|e| {
+        format!("{url}: {e}. Right after new packages come out, the server can mix the old list with the new one for about five minutes: try again then")
+    })?;
     let text = String::from_utf8(index.clone()).map_err(|_| format!("{url}: INDEX is not text"))?;
     let entries = crate::control::parse_index(&text).map_err(|e| format!("{url}: {e}"))?;
     let dir = cache_dir(root, url);

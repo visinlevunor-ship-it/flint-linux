@@ -4,7 +4,7 @@ name: Build and boot
 
 on:
   push:
-    branches: [main, "ci/**", "!ci/record"]
+    branches: [main, "ci/**", "!ci/record", "!ci/publish-kernel"]
     tags: ["v*"]
   pull_request:
 
@@ -88,7 +88,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/linux/debs
-          key: debs-${{ hashFiles('image/fetch-kernel.sh') }}
+          key: debs-${{ hashFiles('image/fetch-kernel.sh', 'kernels/gravel/built') }}
       - name: Build
         run: |
           image/fetch-kernel.sh & fetch=$!
@@ -98,6 +98,7 @@ jobs:
           (cd boot && cargo build --release --target x86_64-unknown-uefi)
           cargo build --release -p flint-mkimage -p flint-pkg
           wait $fetch
+          image/fetch-packages.sh
       - name: Make the images
         run: |
           image/build-initramfs.sh
@@ -147,7 +148,7 @@ jobs:
           export ACCEL=-enable-kvm
           bad=0
           both() { wait $1 || bad=1; wait $2 || bad=1; }
-          tests/qemu/install.py target/flint-live.img whole --ask --desktop & a=$!
+          tests/qemu/install.py target/flint-live.img whole --ask --desktop --offline & a=$!
           tests/qemu/install.py target/flint-live.iso beside --bus sata & b=$!
           both $a $b
           cp --sparse=always target/flint-persistent.img /tmp/p.img
@@ -177,10 +178,33 @@ jobs:
           sha256sum -- * > SHA256SUMS
           echo "::notice title=sizes::$(du -m -- * | tr '\n\t' ', ')"
       - name: Package the system for flint-update
-        if: matrix.part == 'boot' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/ci/v1.2')
-        run: image/build-system-packages.sh "$PWD/system" && ls -l system
+        if: matrix.part == 'boot' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/ci/v1.3')
+        run: |
+          # Which part each file of the published packages is in
+          R=https://raw.githubusercontent.com/visinlevunor-ship-it/flint-packages/main/x86_64
+          mkdir previous
+          curl -fsSL --retry 3 "$R/INDEX" | awk '/^name: /{n=$2} /^file: /{print n, $2}' | grep -E '^flint-(gpu-)?firmware-part[0-9]+ ' > parts
+          while read -r name file; do curl -fsSL --retry 3 "$R/$file" | tar -tzf - | grep -v '/$' > "previous/$name"; done < parts
+          wc -l previous/*
+          PREVIOUS=$PWD/previous image/build-system-packages.sh "$PWD/system" && ls -l system
+      - name: Upgrade the packages of the last release with its own pkg
+        if: matrix.part == 'boot' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/ci/v1.3')
+        run: |
+          git fetch -q --depth 1 origin tag v1.2 && git worktree add -q /tmp/old v1.2
+          (cd /tmp/old && cargo build --release -p flint-pkg --target-dir /tmp/old-target)
+          mkdir -p r/etc/flint && cp -R /tmp/old/image/etc/flint/keys /tmp/old/image/etc/flint/pkg.conf r/etc/flint/
+          old="/tmp/old-target/release/pkg --root r"
+          $old install flint-system flint-kernel flint-firmware flint-gpu-firmware
+          target/release/pkg index system
+          $old --repo system upgrade
+          $old verify
+          [ "$(cat r/usr/lib/flint/system/VERSION)" = "$(cat VERSION)" ]
+          cmp r/usr/lib/flint/system/KERNEL build/linux/kernel/boot/vmlinuz-*
+          target/release/flint-mkimage drivers image/drivers.conf build/linux/kernel build/linux/firmware/lib/firmware /tmp/early /tmp/drivers > /dev/null
+          for d in modules firmware; do diff -r "/tmp/drivers/$d" "r/usr/lib/flint/system/$d"; done
+          echo "::notice title=upgrade::from the published packages to $(cat VERSION) with 1.2's pkg: fine"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.part == 'boot' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/ci/v1.2')
+        if: matrix.part == 'boot' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/ci/v1.3')
         with:
           name: system-packages
           path: system/
@@ -196,7 +220,7 @@ jobs:
 
   system-packages:
     # Not signed: that happens on the maintainer's computer, which fetches them from this branch.
-    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/ci/v1.2'
+    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/ci/v1.3'
     needs: [test, image]
     runs-on: ubuntu-24.04
     permissions:

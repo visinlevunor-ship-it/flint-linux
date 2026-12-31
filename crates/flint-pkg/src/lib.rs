@@ -163,9 +163,10 @@ fn run_steps(o: &Opts, plan: resolve::Plan) -> Result<(), String> {
             remote::fetch_package(url, path, *size, sha256)?;
         }
     }
-    let ctx = Ctx { root: o.root.clone(), force: o.force, db: Db::open(&o.root) };
+    let mut ctx = Ctx { root: o.root.clone(), force: o.force, db: Db::open(&o.root), later: Default::default() };
     let mut notes = Vec::new();
-    for step in &plan.steps {
+    for (n, step) in plan.steps.iter().enumerate() {
+        ctx.later = plan.steps[n + 1..].iter().filter(|s| s.from.is_some()).map(|s| s.control.name.clone()).collect();
         let old = ctx.db.load(&step.control.name)?;
         println!("{} {} {}", if old.is_some() { "upgrading" } else { "installing" }, paint(color::stdout(), color::BOLD, &step.control.name), step.control.version);
         install_step(&ctx, step, old.as_ref(), &mut notes).map_err(|e| format!("while installing {}: {e}", step.control.name))?;
@@ -185,7 +186,7 @@ fn do_remove(o: &Opts, names: &[String], installed: &[Installed]) -> Result<(), 
         println!("dry run: nothing was changed");
         return Ok(());
     }
-    let ctx = Ctx { root: o.root.clone(), force: o.force, db: Db::open(&o.root) };
+    let ctx = Ctx { root: o.root.clone(), force: o.force, db: Db::open(&o.root), later: Default::default() };
     let mut notes = Vec::new();
     for n in &order {
         println!("removing {n}");
@@ -807,7 +808,7 @@ fn command(o: &Opts, cmd: &str, rest: &[String], db: &Db) -> Result<i32, String>
                     return Err(format!("{n} is not installed"));
                 }
             }
-            let ctx = Ctx { root: o.root.clone(), force: false, db: Db::open(&o.root) };
+            let ctx = Ctx { root: o.root.clone(), force: false, db: Db::open(&o.root), later: Default::default() };
             let (mut bad, mut checked) = (0, 0);
             for p in db.all()? {
                 if !rest.is_empty() && !rest.contains(&p.control.name) {

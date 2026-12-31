@@ -1,13 +1,15 @@
 #!/bin/sh
-# Download the Linux kernel, its modules, device firmware and time zones Flint uses (Ubuntu's
-# packages: a well-tested kernel with drivers for nearly every PC), check them against
-# known SHA-256 sums and unpack them.
+# Download the Linux kernel, its modules, device firmware and time zones Flint uses, check them
+# against known SHA-256 sums and unpack them. The kernel is Flint's own build (kernels/gravel), the
+# rest are Ubuntu's packages.
 #
 #   image/fetch-kernel.sh [DIR]      (default build/linux)
 #
 # Afterwards DIR/kernel holds boot/vmlinuz-VERSION and lib/modules/VERSION, and
 # DIR/firmware/lib/firmware the firmware (image/build-disk.sh reads both), and DIR/tzdata the
 # time zones (image/build-initramfs.sh).
+#
+# FLINT_KERNEL=ubuntu takes Ubuntu's kernel instead.
 #
 # Needs: fetch, curl or wget; sha256 or sha256sum; tar that reads .deb/.tar.zst
 # (FreeBSD's bsdtar does; elsewhere ar + GNU tar with zstd).
@@ -22,6 +24,16 @@ MIRROR=${MIRROR:-http://archive.ubuntu.com/ubuntu}
 FALLBACK=https://launchpad.net/ubuntu/+archive/primary/+files
 
 KVER=7.0.0-42-generic
+case ${FLINT_KERNEL:-gravel} in
+    ubuntu) GRAVEL= ;;
+    gravel)
+        GRAVEL=$(grep -v '^#' "$ROOT/kernels/gravel/built" | head -n 1)
+        [ -n "$GRAVEL" ] || { echo "kernels/gravel/built names no kernel (FLINT_KERNEL=ubuntu takes Ubuntu's)" >&2; exit 1; }
+        KVER=${GRAVEL##* linux-}
+        KVER=${KVER%.tar.zst} ;;
+    *) echo "FLINT_KERNEL must be gravel or ubuntu" >&2; exit 1 ;;
+esac
+GRAVEL_URL=${GRAVEL_URL:-https://raw.githubusercontent.com/visinlevunor-ship-it/flint-linux/gravel-kernel}
 # SHA-256  path in the archive
 PACKAGES="
 25f708dd38682e77012703983d2b0cbfa7e6fa279ece8d9d69d8a092a0000c3f pool/main/l/linux-hwe-7.0/linux-image-unsigned-7.0.0-42-generic_7.0.0-42.42~24.04.1_amd64.deb kernel
@@ -42,6 +54,7 @@ f417c24bcf4d0e8d2f4a4d696ab14f8bffa8ffc9870b31f3d63aea0b73cdfa8b pool/main/l/lin
 9cc84a9e92631b1d6b5ac4e3075dc6dfff4d13141fdbad0057f3a5c93ec0a4f6 pool/main/f/firmware-sof/firmware-sof-signed_2023.12.1-1ubuntu1.11_all.deb firmware
 9e6592d18ebbe2ac04f931089bb1d01836fc9702eb2514e3ad4a65eac5b50ca3 pool/main/t/tzdata/tzdata_2026f-0ubuntu0.24.04.1_all.deb tzdata
 "
+[ -z "$GRAVEL" ] || PACKAGES=$(echo "$PACKAGES" | grep -v ' kernel$')
 
 # A stalled connection counts as failed, so the other mirror gets its turn.
 download() { # URL OUT
@@ -104,7 +117,25 @@ echo "$PACKAGES" | while read -r sum path where; do
     fi
 done
 
+if [ -n "$GRAVEL" ]; then
+    sum=${GRAVEL%% *} name=${GRAVEL##* }
+    file=$DIR/debs/$name
+    if [ ! -f "$file" ] || [ "$(sha256_of "$file")" != "$sum" ]; then
+        echo "downloading $name"
+        download "$GRAVEL_URL/$name" "$file.part"
+        mv "$file.part" "$file"
+    fi
+    got=$(sha256_of "$file")
+    [ "$got" = "$sum" ] || { echo "$name: checksum mismatch (got $got), refusing to use it" >&2; rm -f "$file"; exit 1; }
+fi
+
 rm -rf "$DIR/kernel" "$DIR/firmware" "$DIR/tzdata"
+if [ -n "$GRAVEL" ]; then
+    mkdir -p "$DIR/kernel"
+    zstd -dqf "$file" -o "$DIR/kernel.tar" || { echo "cannot unpack $name (is zstd installed?)" >&2; exit 1; }
+    tar -xf "$DIR/kernel.tar" -C "$DIR/kernel"
+    rm -f "$DIR/kernel.tar"
+fi
 echo "$PACKAGES" | while read -r sum path where; do
     [ -n "$sum" ] || continue
     unpack_deb "$DIR/debs/$(basename "$path")" "$DIR/$where"

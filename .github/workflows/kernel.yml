@@ -3,7 +3,7 @@ name: linux-gravel
 
 on:
   push:
-    branches: [main, "ci/**"]
+    branches: [main, "ci/**", "!ci/publish-kernel"]
     paths: ["kernels/**", ".github/workflows/kernel.yml"]
   workflow_dispatch:
 
@@ -59,7 +59,7 @@ jobs:
           echo "::notice title=linux-gravel::$(ls /tmp/gravel/lib/modules), image $(du -m /tmp/gravel/boot/vmlinuz-* | cut -f1) MB, modules $(du -sm /tmp/gravel/lib/modules | cut -f1) MB"
       - name: Drivers Ubuntu's kernel has and this one does not
         run: |
-          image/fetch-kernel.sh > /dev/null
+          FLINT_KERNEL=ubuntu image/fetch-kernel.sh > /dev/null
           kernels/gravel/compare.py build/linux/kernel /tmp/gravel image/drivers.conf | tee /tmp/missing
           head -n 1 /tmp/missing > /tmp/short
           # NAME of the folder, then its files: short enough for the run's page
@@ -88,7 +88,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends dosfstools hostapd llvm ovmf parted qemu-system-x86 xorriso zstd
           rustup toolchain install 1.100.1 --profile minimal --component rust-src --target x86_64-unknown-linux-musl,x86_64-unknown-uefi
           rustup default 1.100.1
-          image/fetch-kernel.sh & fetch=$!
+          FLINT_KERNEL=ubuntu image/fetch-kernel.sh & fetch=$!
           cargo build --release --workspace --target x86_64-unknown-linux-musl
           (cd rt && cargo build --release --target x86_64-unknown-linux-musl)
           rt/flint-glibc/build.sh rt/target/glibc

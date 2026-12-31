@@ -11,6 +11,9 @@
 # as image/build-disk.sh (LINUX, BASE, BOOTEFI, DRIVERS, HOSTBIN). Package versions are
 # the Flint version plus the build time, so every build is an upgrade.
 #
+# PREVIOUS is a directory with a file NAME-partN for every part of the last release, listing its
+# files. Each file stays in the part it was in: pkg of Flint 1.2 refuses an upgrade otherwise.
+#
 # POSIX sh only: runs on FreeBSD and Linux hosts.
 set -eu
 
@@ -82,8 +85,24 @@ stage_split() {
     shift 4
     base=$(dirname "$dir")
     top=$(basename "$dir")
-    units "$base" "$top" > "$WORK/$name.units"
     n=0 used=0 deps=""
+    while [ -f "${PREVIOUS:-/nonexistent}/$name-part$((n + 1))" ]; do
+        n=$((n + 1))
+        used=$PART_KIB
+        deps="${deps:+$deps, }$name-part$n=$version"
+        part=$WORK/$name-part$n
+        mkdir -p "$part/files/usr/lib/flint/system"
+        printf 'name: %s\nversion: %s\ndescription: %s (part %s)\narch: x86_64\n' "$name-part$n" "$version" "$desc" "$n" > "$part/control"
+        while read -r path; do
+            rel=${path#usr/lib/flint/system/}
+            [ -f "$base/$rel" ] || [ -L "$base/$rel" ] || continue
+            mkdir -p "$(dirname "$part/files/usr/lib/flint/system/$rel")"
+            mv "$base/$rel" "$part/files/usr/lib/flint/system/$rel"
+        done < "$PREVIOUS/$name-part$n"
+    done
+    [ "$n" = 0 ] || find "$base/$top" -mindepth 1 -type d -empty -delete
+    : > "$WORK/$name.units"
+    [ -z "$(ls -A "$base/$top")" ] || units "$base" "$top" > "$WORK/$name.units"
     while IFS="$(printf '\t')" read -r kib rel; do
         if [ "$n" -eq 0 ] || [ $((used + kib)) -gt "$PART_KIB" ]; then
             n=$((n + 1))

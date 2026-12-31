@@ -25,6 +25,8 @@
 #   BASE      a Flint root filesystem image to use instead of building one; by default
 #             target/flint-base-pc.img is (re)built with the bare-metal services and boot
 #             tasks
+#   PACKAGES  the desktop's packages for flint-install, from image/fetch-packages.sh; left out if
+#             they are not there                                      (default build/packages)
 #   BOOTEFI   the bootloader     (default boot/target/x86_64-unknown-uefi/release/flint-boot.efi)
 #   BOOTCFG   boot menu file     (default image/boot.cfg)
 #   DRIVERS   driver selection   (default image/drivers.conf)
@@ -54,6 +56,7 @@ else
 fi
 LINUX=${LINUX:-$ROOT/build/linux}
 BASE=${BASE:-}
+PACKAGES=${PACKAGES:-$ROOT/build/packages}
 BOOTEFI=${BOOTEFI:-$ROOT/boot/target/x86_64-unknown-uefi/release/flint-boot.efi}
 BOOTCFG=${BOOTCFG:-$ROOT/image/boot.cfg}
 DRIVERS=${DRIVERS:-$ROOT/image/drivers.conf}
@@ -84,6 +87,12 @@ cp "$BOOTEFI" "$STAGE/EFI/BOOT/BOOTX64.EFI"
 cp "$KERNEL" "$STAGE/FLINT/KERNEL"
 echo "${KERNEL##*/vmlinuz-}" > "$STAGE/FLINT/RELEASE"
 cp "$BASE" "$STAGE/FLINT/BASE.IMG"
+if [ -f "$PACKAGES/INDEX" ]; then
+    mkdir "$STAGE/FLINT/PACKAGES"
+    cp "$PACKAGES"/INDEX "$PACKAGES"/*.fpk "$STAGE/FLINT/PACKAGES/"
+else
+    echo "note: no packages at $PACKAGES; flint-install needs a network for the desktop (get them with: image/fetch-packages.sh)" >&2
+fi
 if [ "$LIVE" = 1 ]; then
     cp "$BOOTCFG_LIVE" "$STAGE/FLINT/BOOT.CFG"
     # flint-install puts this one on the disk it installs to, instead of the live menu.

@@ -12,6 +12,7 @@ entries. With "beside", every old partition must still have exactly the same byt
 
   --persistent    the image keeps files: a file made on the stick has to arrive on the disk
   --desktop       install dwm as well, and see that it starts after logging in
+  --offline       no network while installing
   --bus nvme|sata how the disk is attached (default nvme)
 
 Needs sgdisk, sfdisk, mtools, e2fsck and fsck.fat. Environment: as in liveboot.py.
@@ -24,6 +25,7 @@ ap.add_argument("mode", choices=["whole", "beside"])
 ap.add_argument("--ask", action="store_true")
 ap.add_argument("--persistent", action="store_true")
 ap.add_argument("--desktop", action="store_true")
+ap.add_argument("--offline", action="store_true")
 ap.add_argument("--bus", choices=["nvme", "sata"], default="nvme")
 opt = ap.parse_args()
 CODE = os.environ.get("OVMF_CODE", "/usr/share/OVMF/OVMF_CODE_4M.fd")
@@ -53,7 +55,7 @@ class Machine:
              "-serial", f"file:{self.log}", "-monitor", f"unix:{self.mon},server,nowait",
              "-drive", f"if=pflash,format=raw,readonly=on,file={CODE}", "-drive", f"if=pflash,format=raw,file={nvram}",
              "-drive", f"file={disk},format=raw,if=none,id=disk,discard=unmap", *bus, *usb,
-             "-nic", "user,model=e1000e"] + os.environ.get("ACCEL", "").split())
+             "-nic", "none" if stick and opt.offline else "user,model=e1000e"] + os.environ.get("ACCEL", "").split())
 
     def serial(self):
         try:
