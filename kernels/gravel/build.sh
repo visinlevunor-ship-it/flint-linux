@@ -44,7 +44,7 @@ make_() { make LLVM="${LLVM:-1}" KCFLAGS="-march=$MARCH -mtune=generic" -j"$(npr
 
 python3 "$HERE/drivers.py" . "$HERE/../../image/drivers.conf" > "$WORK/drivers.config"
 make_ x86_64_defconfig > /dev/null
-echo 'CONFIG_LOCALVERSION=""' >> .config
+sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION=""/' .config
 # Some settings only become possible once others are on: go over them until nothing changes.
 for round in 1 2 3 4; do
     cp .config "$WORK/before"
