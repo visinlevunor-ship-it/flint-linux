@@ -312,6 +312,7 @@ fn run(args: &[String]) -> Result<(), String> {
     println!("copying the boot partition to /dev/{boot_name}");
     let mut tree = fat::read_tree(Path::new("/boot"))?;
     use_install_menu(&mut tree);
+    skip_countdown(&mut tree);
     let loader = Path::new("/boot/EFI/BOOT/BOOTX64.EFI");
     let len = fs::metadata(loader).map_err(|e| format!("{}: {e}", loader.display()))?.len();
     let efi_dir = tree.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case("EFI"));
@@ -368,9 +369,32 @@ fn use_install_menu(tree: &mut [(String, fat::Node)]) {
     flint.push(("BOOT.CFG".to_string(), node));
 }
 
+/// An installed Flint starts at once; any key pressed at that moment still shows the menu.
+fn skip_countdown(tree: &mut [(String, fat::Node)]) {
+    let Some((_, fat::Node::Dir(flint))) = tree.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case("FLINT")) else { return };
+    let Some((_, fat::Node::File(data))) = flint.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case("BOOT.CFG")) else { return };
+    let text = match data {
+        fat::Data::Bytes(b) => String::from_utf8(b.clone()).ok(),
+        fat::Data::File(p, _) => fs::read_to_string(p).ok(),
+    };
+    if let Some(t) = text {
+        let new: String = t.lines().map(|l| if l.trim_start().starts_with("timeout ") { "timeout 0\n".to_string() } else { format!("{l}\n") }).collect();
+        *data = fat::Data::Bytes(new.into_bytes());
+    }
+}
+
 #[cfg(test)]
 mod install_menu_tests {
     use super::*;
+
+    #[test]
+    fn no_countdown_once_installed() {
+        let cfg = "# timeout SECONDS\ntimeout 3\n\nentry Flint\n  options quiet timeout=5\n";
+        let mut tree = vec![("FLINT".to_string(), fat::Node::Dir(vec![("BOOT.CFG".into(), fat::Node::File(fat::Data::Bytes(cfg.into())))]))];
+        skip_countdown(&mut tree);
+        let fat::Node::Dir(f) = &tree[0].1 else { panic!() };
+        assert!(matches!(&f[0].1, fat::Node::File(fat::Data::Bytes(b)) if b == cfg.replace("timeout 3", "timeout 0").as_bytes()));
+    }
 
     #[test]
     fn live_menu_is_replaced() {

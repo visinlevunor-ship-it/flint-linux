@@ -63,7 +63,9 @@ cat > "$out/flint-glibc.map" <<'EOF'
 };
 EOF
 
-# glibc's aliases: several names for one variable
+# glibc's aliases: several names for one variable, and (aliases.txt) for one function
+aliases=$(sed -n 's/^\([A-Za-z_][A-Za-z_0-9]*\) \([A-Za-z_][A-Za-z_0-9]*\)$/--defsym=\1=\2/p' "$here/aliases.txt")
+# shellcheck disable=SC2086
 $lld -shared -o "$out/ld-flint.so" \
     --soname=ld-linux-x86-64.so.2 \
     -e _dl_start \
@@ -81,6 +83,7 @@ $lld -shared -o "$out/ld-flint.so" \
     --defsym=dn_skipname=__dn_skipname \
     --defsym=__sysconf=sysconf --defsym=__getpagesize=getpagesize --defsym=sendfile64=sendfile \
     --defsym=timezone=__timezone --defsym=daylight=__daylight --defsym=tzname=__tzname \
+    $aliases \
     --whole-archive "$lib" --no-whole-archive
 rm -rf "$out/flint-glibc.map" "$work"
 echo "built $out/ld-flint.so"

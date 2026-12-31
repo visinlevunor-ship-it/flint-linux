@@ -23,6 +23,7 @@ pub mod pattern;
 pub mod regex;
 pub mod fts;
 pub mod extra;
+pub mod more;
 
 use crate::fl;
 use crate::loader::{self, Dso};
