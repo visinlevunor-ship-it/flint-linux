@@ -104,7 +104,7 @@ try:
     time.sleep(2.5)
     quiet(1.2, 20)
     type_keys("root\n"); quiet(0.4, 5)
-    type_keys("flint\n"); quiet(0.9, 8)
+    type_keys("flint\n"); time.sleep(2); quiet(0.9, 8)  # checking a password takes a moment
     type_keys("pkg install fastfetch\n"); time.sleep(1.5); quiet(2, 60)
     type_keys("fastfetch\n"); time.sleep(1); quiet(1.5, 15)
     end = time.time()
