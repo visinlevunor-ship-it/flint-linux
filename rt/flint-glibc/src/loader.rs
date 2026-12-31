@@ -402,6 +402,7 @@ const LIBC_NAMES: &[&[u8]] = &[
     b"libanl.so.1",
     b"ld-linux-x86-64.so.2",
     b"libmvec.so.1",
+    b"libthread_db.so.1",
     b"libnsl.so.1",
 ];
 
@@ -465,7 +466,8 @@ unsafe fn parse_dynamic(d: &mut Dso) {
             DT_RPATH => d.rpath = Some(v),
             DT_RUNPATH => d.runpath = Some(v),
             DT_SONAME => {} // read below, once strtab is known
-            DT_DEBUG => {}
+            // Where a debugger finds the list of objects (this is before the segment is made read-only)
+            DT_DEBUG => p.cast_mut().cast::<usize>().add(1).write(ptr::addr_of!(crate::dl::_r_debug) as usize),
             _ => {}
         }
         p = p.add(1);
@@ -1382,6 +1384,7 @@ pub unsafe extern "C" fn start(sp: *mut usize) -> StartResult {
     crate::libc::init(argc as i32, argv, envp);
 
     // constructors, dependencies first
+    crate::dl::debug_state(0);
     let mut out = Vec::new();
     let mut seen = Vec::new();
     init_order(main, &mut out, &mut seen);

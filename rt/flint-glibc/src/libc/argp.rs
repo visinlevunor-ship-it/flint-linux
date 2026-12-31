@@ -910,10 +910,12 @@ impl List {
         let (fa, fb) = (first(sa, la), first(sb, lb));
         let fold = |l: &[u8]| l.to_ascii_lowercase();
         let mut r = da.cmp(&db).then(fa.to_ascii_lowercase().cmp(&fb.to_ascii_lowercase()));
-        if let (Some(x), Some(y)) = (la, lb) {
+        // What has no short option comes first, in the order of the names.
+        r = r.then(sa.is_some().cmp(&sb.is_some()));
+        if let (Some(x), Some(y), None, None) = (la, lb, sa, sb) {
             r = r.then(fold(x).cmp(&fold(y)));
         }
-        r.then(la.is_some().cmp(&lb.is_some())).then(fb.cmp(&fa)).then(a.ord.cmp(&b.ord))
+        r.then(fb.cmp(&fa)).then(a.ord.cmp(&b.ord))
     }
     unsafe fn sort(&mut self) {
         let mut e = core::mem::take(&mut self.entries);

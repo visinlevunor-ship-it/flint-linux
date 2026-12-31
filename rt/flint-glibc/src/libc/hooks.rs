@@ -56,7 +56,10 @@ impl Info {
         if bit(0) {
             v.push(b'L');
         }
-        v.extend([if (0..128).contains(&self.spec) { self.spec as u8 } else { b'g' }, 0]);
+        // As __printf_fp takes it: e, f, or anything else for g
+        let c = if (0..128).contains(&self.spec) { self.spec as u8 } else { b'g' };
+        let g = if c.is_ascii_uppercase() { b'G' } else { b'g' };
+        v.extend([if matches!(c, b'e' | b'E' | b'f' | b'F') { c } else { g }, 0]);
         (v, bit(0))
     }
     pub fn new(s: &Spec, wide: bool) -> Info {

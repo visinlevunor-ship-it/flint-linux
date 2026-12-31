@@ -101,6 +101,12 @@ pub static mut EXIT_HOOK: Option<unsafe fn(*mut Thread)> = None;
 /// Called in the parent for each new thread, before it starts (flint-glibc keeps a list of
 /// threads, to set up TLS for libraries opened later).
 pub static mut CREATE_HOOK: Option<unsafe fn(*mut Thread)> = None;
+/// Called if that thread could not be started after all.
+pub static mut FORGET_HOOK: Option<unsafe fn(*mut Thread)> = None;
+/// Called in a new thread, first.
+pub static mut BEGIN_HOOK: Option<unsafe fn(*mut Thread)> = None;
+/// Called last, right before a thread ends and its memory may go.
+pub static mut END_HOOK: Option<unsafe fn(*mut Thread)> = None;
 
 #[no_mangle]
 pub unsafe extern "C" fn pthread_attr_init(a: *mut Attr) -> c_int {
@@ -179,6 +185,9 @@ pub unsafe extern "C" fn pthread_getattr_np(t: pthread_t, a: *mut Attr) -> c_int
 }
 
 unsafe extern "C" fn thread_start(t: *mut Thread) -> c_int {
+    if let Some(f) = BEGIN_HOOK {
+        f(t);
+    }
     let f = (*t).start.unwrap_unchecked();
     let r = f((*t).arg);
     finish(r)
@@ -295,6 +304,9 @@ unsafe fn create(
     let r = __flint_clone(FLAGS, (low + stack) & !15, tid_addr, tid_addr, t as usize, thread_start as *const () as usize, t as usize);
     if r < 0 {
         THREADS.fetch_sub(1, Ordering::Relaxed);
+        if let Some(f) = FORGET_HOOK {
+            f(t);
+        }
         sc2(sys::MUNMAP, base, size);
         return EAGAIN;
     }
@@ -392,6 +404,10 @@ pub unsafe fn finish(result: *mut c_void) -> ! {
             sc1(sys::EXIT, 0);
         }
     }
+    if let Some(f) = END_HOOK {
+        f(t);
+    }
+    super::malloc::ifree((*t).ceilings.cast());
     if (*t).state.compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire).is_ok() {
         // joinable: the joiner unmaps once the kernel says the task is gone
         loop {
@@ -434,14 +450,33 @@ pub unsafe extern "C" fn pthread_setname_np(th: pthread_t, name: *const c_char) 
 
 // --- thread-specific data ---
 
-struct Key {
+#[derive(Clone, Copy)]
+pub struct Key {
     used: bool,
+    /// KEY_GEN's number, for debuggers
+    gen: u32,
     dtor: Option<unsafe extern "C" fn(*mut c_void)>,
 }
 
 static KEY_LOCK: Lock = Lock::new();
-const NO_KEY: Key = Key { used: false, dtor: None };
+const NO_KEY: Key = Key { used: false, gen: 0, dtor: None };
 static mut KEYS: [Key; KEYS_MAX] = [NO_KEY; KEYS_MAX];
+pub use self::Key as KeySlot;
+impl Key {
+    pub fn used(&self) -> bool {
+        self.used
+    }
+    pub fn destructor(&self) -> usize {
+        self.dtor.map_or(0, |f| f as usize)
+    }
+    /// Was a value stored while the key was the one it is now?
+    pub fn is_now(&self, gen: u32) -> bool {
+        self.gen == gen
+    }
+}
+pub fn keys_table() -> usize {
+    ptr::addr_of!(KEYS) as usize
+}
 /// Bumped each time a key is created, so values left from a deleted key are not seen.
 #[allow(clippy::declare_interior_mutable_const)]
 const ZERO: AtomicU32 = AtomicU32::new(0);
@@ -455,7 +490,7 @@ pub unsafe extern "C" fn pthread_key_create(key: *mut pthread_key_t, dtor: Optio
         if !k.used {
             k.used = true;
             k.dtor = dtor;
-            KEY_GEN[i].fetch_add(1, Ordering::Relaxed);
+            k.gen = KEY_GEN[i].fetch_add(1, Ordering::Relaxed) + 1;
             *key = i as pthread_key_t;
             return 0;
         }

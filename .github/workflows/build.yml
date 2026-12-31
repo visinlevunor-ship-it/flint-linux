@@ -60,6 +60,11 @@ jobs:
           rt/flint-glibc/build.sh rt/target/glibc
       - name: Compare with the real glibc
         run: tests/glibc/run.sh rt/target/glibc/ld-flint.so
+      - name: Debug threads with gdb on flint-glibc
+        if: ${{ !cancelled() }}
+        run: |
+          command -v gdb > /dev/null || sudo apt-get install -y --no-install-recommends gdb > /dev/null
+          tests/glibc/gdb.sh rt/target/glibc/ld-flint.so
 
   image:
     # ci/glibc is for quick rounds on flint-glibc alone.

@@ -27,23 +27,25 @@ pub const EOF: c_int = -1;
 const BUFSIZ: usize = 8192;
 
 const MAGIC: i32 = 0xFBAD0000u32 as i32;
-const F_UNBUFFERED: i32 = 0x0002;
-const F_NO_READS: i32 = 0x0004;
-const F_NO_WRITES: i32 = 0x0008;
+pub const F_UNBUFFERED: i32 = 0x0002;
+pub const F_NO_READS: i32 = 0x0004;
+pub const F_NO_WRITES: i32 = 0x0008;
 pub const F_EOF: i32 = 0x0010;
 pub const F_ERR: i32 = 0x0020;
-const F_IN_BACKUP: i32 = 0x0100;
-const F_LINE_BUF: i32 = 0x0200;
-const F_CURRENTLY_PUTTING: i32 = 0x0800;
-const F_APPENDING: i32 = 0x1000;
-const F_USER_LOCK: i32 = 0x8000;
+pub const F_IN_BACKUP: i32 = 0x0100;
+pub const F_LINE_BUF: i32 = 0x0200;
+pub const F_CURRENTLY_PUTTING: i32 = 0x0800;
+pub const F_LINKED: i32 = 0x0080;
+pub const F_APPENDING: i32 = 0x1000;
+pub const F_USER_LOCK: i32 = 0x8000;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub enum Kind {
     Fd,
     Cookie,
     MemStream, // open_memstream: grows, reports through *ptr and *size
     FixedMem,  // fmemopen
+    Str,       // glibc's own string streams, which only have a buffer (see iofile.rs)
 }
 
 #[repr(C)]
@@ -70,31 +72,36 @@ pub struct FILE {
     save_base: *mut u8,
     backup_base: *mut u8,
     save_end: *mut u8,
-    markers: *mut c_void,
-    chain: *mut FILE,
+    pub markers: *mut c_void,
+    pub chain: *mut FILE,
     pub fileno: i32,
     flags2: i32,
     old_offset: i64,
     cur_column: u16,
     vtable_offset: i8,
-    shortbuf: [u8; 1],
+    pub shortbuf: [u8; 1],
     _pad1: i32,
     lock: *mut c_void,
     offset: i64,
     codecvt: *mut c_void,
     wide_data: *mut c_void,
     freeres_list: *mut c_void,
-    freeres_buf: *mut c_void,
+    pub own: *mut Own, // glibc: a buffer to free at the end
     pad5: usize,
     mode: i32,
     unused2: [u8; 20],
     // --- _IO_FILE_plus ---
     vtable: *const c_void,
-    // --- flint ---
-    kind: Kind,
-    owns_buf: bool,
+}
+const _: () = assert!(size_of::<FILE>() == 224);
+
+/// What Flint keeps for a stream besides; `FILE::own` points to it. A FILE is no bigger than
+/// glibc's, because a program can make one itself (with _IO_init).
+pub struct Own {
+    pub kind: Kind,
+    pub owns_buf: bool,
     owns_file: bool, // allocated by us (fclose frees it)
-    no_close: bool,
+    pub no_close: bool,
     lock_owner: AtomicI32,
     lock_count: u32,
     lock_word: fl::lock::Lock,
@@ -108,16 +115,57 @@ pub struct FILE {
     mem_len: usize, // fmemopen: current size of the contents
     mem_user: *mut u8,
     mem_cap: usize,
-    // ungetc beyond the start of the buffer
-    backup: [u8; 8],
-    saved: (*mut u8, *mut u8, *mut u8),
+    /// What comes before the buffer: characters pushed back, and what markers still need. The
+    /// contents are at its end. While it is being read, `saved` holds the buffer's own pointers.
+    pub backup: Vec<u8>,
+    pub saved: (*mut u8, *mut u8, *mut u8),
     pub pid: i32, // popen
-    pub wide: i32,
+    wide: i32,
+}
+const NOTHING: Own = Own {
+    kind: Kind::Fd,
+    owns_buf: false,
+    owns_file: false,
+    no_close: false,
+    lock_owner: AtomicI32::new(0),
+    lock_count: 0,
+    lock_word: fl::lock::Lock::new(),
+    cookie: ptr::null_mut(),
+    fns: CookieFns { read: None, write: None, seek: None, close: None },
+    ms_ptr: ptr::null_mut(),
+    ms_size: ptr::null_mut(),
+    mem: Vec::new(),
+    mem_pos: 0,
+    mem_len: 0,
+    mem_user: ptr::null_mut(),
+    mem_cap: 0,
+    backup: Vec::new(),
+    saved: (ptr::null_mut(), ptr::null_mut(), ptr::null_mut()),
+    pid: 0,
+    wide: 0,
+};
+static mut STANDARD: [Own; 3] = [NOTHING; 3];
+#[inline(always)]
+pub unsafe fn own(f: *mut FILE) -> *mut Own {
+    if (*f).own.is_null() {
+        adopt(f);
+    }
+    (*f).own
+}
+/// A stream that the program made: give it what it needs.
+#[cold]
+unsafe fn adopt(f: *mut FILE) {
+    let o = fl::malloc::imalloc(size_of::<Own>()).cast::<Own>();
+    if o.is_null() {
+        fl::start::abort();
+    }
+    o.write(NOTHING);
+    (*f).own = o;
 }
 
 unsafe impl Sync for FILE {}
 
-const fn blank(fd: i32, flags: i32) -> FILE {
+pub const unsafe fn blank(fd: i32, flags: i32, own: *mut Own, next: *mut FILE) -> FILE {
     FILE {
         flags: MAGIC | flags,
         _pad0: 0,
@@ -133,7 +181,7 @@ const fn blank(fd: i32, flags: i32) -> FILE {
         backup_base: ptr::null_mut(),
         save_end: ptr::null_mut(),
         markers: ptr::null_mut(),
-        chain: ptr::null_mut(),
+        chain: next,
         fileno: fd,
         flags2: 0,
         old_offset: -1,
@@ -146,40 +194,21 @@ const fn blank(fd: i32, flags: i32) -> FILE {
         codecvt: ptr::null_mut(),
         wide_data: ptr::null_mut(),
         freeres_list: ptr::null_mut(),
-        freeres_buf: ptr::null_mut(),
+        own,
         pad5: 0,
         mode: 0,
         unused2: [0; 20],
-        vtable: ptr::null(),
-        kind: Kind::Fd,
-        owns_buf: false,
-        owns_file: false,
-        no_close: false,
-        lock_owner: AtomicI32::new(0),
-        lock_count: 0,
-        lock_word: fl::lock::Lock::new(),
-        cookie: ptr::null_mut(),
-        fns: CookieFns { read: None, write: None, seek: None, close: None },
-        ms_ptr: ptr::null_mut(),
-        ms_size: ptr::null_mut(),
-        mem: Vec::new(),
-        mem_pos: 0,
-        mem_len: 0,
-        mem_user: ptr::null_mut(),
-        mem_cap: 0,
-        backup: [0; 8],
-        saved: (ptr::null_mut(), ptr::null_mut(), ptr::null_mut()),
-        pid: 0,
-        wide: 0,
+        vtable: ptr::addr_of!(_IO_file_jumps).cast(),
     }
 }
 
+pub use super::iofile::_IO_file_jumps;
 #[no_mangle]
-pub static mut _IO_2_1_stdin_: FILE = blank(0, F_NO_WRITES);
+pub static mut _IO_2_1_stdin_: FILE = unsafe { blank(0, F_NO_WRITES | F_LINKED, ptr::addr_of_mut!(STANDARD).cast::<Own>(), ptr::null_mut()) };
 #[no_mangle]
-pub static mut _IO_2_1_stdout_: FILE = blank(1, F_NO_READS);
+pub static mut _IO_2_1_stdout_: FILE = unsafe { blank(1, F_NO_READS | F_LINKED, ptr::addr_of_mut!(STANDARD).cast::<Own>().add(1), ptr::addr_of_mut!(_IO_2_1_stdin_)) };
 #[no_mangle]
-pub static mut _IO_2_1_stderr_: FILE = blank(2, F_NO_READS | F_UNBUFFERED);
+pub static mut _IO_2_1_stderr_: FILE = unsafe { blank(2, F_NO_READS | F_UNBUFFERED | F_LINKED, ptr::addr_of_mut!(STANDARD).cast::<Own>().add(2), ptr::addr_of_mut!(_IO_2_1_stdout_)) };
 #[no_mangle]
 pub static mut stdin: *mut FILE = unsafe { ptr::addr_of_mut!(_IO_2_1_stdin_) };
 #[no_mangle]
@@ -200,8 +229,32 @@ pub fn stdin_file() -> *mut FILE {
     unsafe { ptr::addr_of_mut!(_IO_2_1_stdin_) }
 }
 
-static LIST_LOCK: fl::lock::Lock = fl::lock::Lock::new();
-static mut LIST: Vec<*mut FILE> = Vec::new();
+pub static LIST_LOCK: fl::lock::Lock = fl::lock::Lock::new();
+/// The newest stream; `chain` leads to the others.
+#[no_mangle]
+pub static mut _IO_list_all: *mut FILE = unsafe { ptr::addr_of_mut!(_IO_2_1_stderr_) };
+pub unsafe fn link(f: *mut FILE) {
+    let _g = LIST_LOCK.guard();
+    if (*f).flags & F_LINKED == 0 {
+        (*f).flags |= F_LINKED;
+        (*f).chain = _IO_list_all;
+        _IO_list_all = f;
+    }
+}
+pub unsafe fn unlink(f: *mut FILE) {
+    let _g = LIST_LOCK.guard();
+    if (*f).flags & F_LINKED != 0 {
+        (*f).flags &= !F_LINKED;
+        let mut at = ptr::addr_of_mut!(_IO_list_all);
+        while !(*at).is_null() && *at != f {
+            at = ptr::addr_of_mut!((**at).chain);
+        }
+        if *at == f {
+            *at = (*f).chain;
+        }
+        (*f).chain = ptr::null_mut();
+    }
+}
 
 pub unsafe fn init() {
     // stdout is line-buffered on a terminal
@@ -209,10 +262,6 @@ pub unsafe fn init() {
     if fl::sys::sc3(fl::sys::IOCTL, 1, 0x5413 /* TIOCGWINSZ */, ws.as_mut_ptr() as usize) == 0 {
         _IO_2_1_stdout_.flags |= F_LINE_BUF;
     }
-    let l = &mut *ptr::addr_of_mut!(LIST);
-    l.push(stdin_file());
-    l.push(stdout_file());
-    l.push(stderr_file());
 }
 
 // --- locking --------------------------------------------------------------------------------
@@ -224,36 +273,36 @@ unsafe fn tid() -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn flockfile(f: *mut FILE) {
     let me = tid();
-    if (*f).lock_owner.load(Ordering::Relaxed) == me {
-        (*f).lock_count += 1;
+    if (*own(f)).lock_owner.load(Ordering::Relaxed) == me {
+        (*own(f)).lock_count += 1;
         return;
     }
-    (*f).lock_word.lock();
-    (*f).lock_owner.store(me, Ordering::Relaxed);
-    (*f).lock_count = 1;
+    (*own(f)).lock_word.lock();
+    (*own(f)).lock_owner.store(me, Ordering::Relaxed);
+    (*own(f)).lock_count = 1;
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ftrylockfile(f: *mut FILE) -> c_int {
     let me = tid();
-    if (*f).lock_owner.load(Ordering::Relaxed) == me {
-        (*f).lock_count += 1;
+    if (*own(f)).lock_owner.load(Ordering::Relaxed) == me {
+        (*own(f)).lock_count += 1;
         return 0;
     }
-    if !(*f).lock_word.try_lock() {
+    if !(*own(f)).lock_word.try_lock() {
         return 1;
     }
-    (*f).lock_owner.store(me, Ordering::Relaxed);
-    (*f).lock_count = 1;
+    (*own(f)).lock_owner.store(me, Ordering::Relaxed);
+    (*own(f)).lock_count = 1;
     0
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn funlockfile(f: *mut FILE) {
-    (*f).lock_count -= 1;
-    if (*f).lock_count == 0 {
-        (*f).lock_owner.store(0, Ordering::Relaxed);
-        (*f).lock_word.unlock();
+    (*own(f)).lock_count -= 1;
+    if (*own(f)).lock_count == 0 {
+        (*own(f)).lock_owner.store(0, Ordering::Relaxed);
+        (*own(f)).lock_word.unlock();
     }
 }
 
@@ -278,8 +327,8 @@ pub unsafe fn locked(f: *mut FILE) -> Locked {
 
 // --- the backends ---------------------------------------------------------------------------
 
-unsafe fn raw_read(f: *mut FILE, buf: *mut u8, n: usize) -> isize {
-    match (*f).kind {
+pub unsafe fn raw_read(f: *mut FILE, buf: *mut u8, n: usize) -> isize {
+    match (*own(f)).kind {
         Kind::Fd => loop {
             let r = fl::sys::sc3(fl::sys::READ, (*f).fileno as usize, buf as usize, n);
             if r == -4 {
@@ -291,23 +340,23 @@ unsafe fn raw_read(f: *mut FILE, buf: *mut u8, n: usize) -> isize {
             }
             return r;
         },
-        Kind::Cookie => match (*f).fns.read {
-            Some(rf) => rf((*f).cookie, buf, n),
+        Kind::Cookie => match (*own(f)).fns.read {
+            Some(rf) => rf((*own(f)).cookie, buf, n),
             None => 0,
         },
-        Kind::MemStream => 0,
+        Kind::MemStream | Kind::Str => 0,
         Kind::FixedMem => {
-            let avail = (*f).mem_len.saturating_sub((*f).mem_pos);
+            let avail = (*own(f)).mem_len.saturating_sub((*own(f)).mem_pos);
             let k = avail.min(n);
-            ptr::copy_nonoverlapping((*f).mem_user.add((*f).mem_pos), buf, k);
-            (*f).mem_pos += k;
+            ptr::copy_nonoverlapping((*own(f)).mem_user.add((*own(f)).mem_pos), buf, k);
+            (*own(f)).mem_pos += k;
             k as isize
         }
     }
 }
 
-unsafe fn raw_write(f: *mut FILE, buf: *const u8, n: usize) -> isize {
-    match (*f).kind {
+pub unsafe fn raw_write(f: *mut FILE, buf: *const u8, n: usize) -> isize {
+    match (*own(f)).kind {
         Kind::Fd => {
             let mut done = 0;
             while done < n {
@@ -323,30 +372,31 @@ unsafe fn raw_write(f: *mut FILE, buf: *const u8, n: usize) -> isize {
             }
             done as isize
         }
-        Kind::Cookie => match (*f).fns.write {
-            Some(wf) => wf((*f).cookie, buf, n),
+        Kind::Cookie => match (*own(f)).fns.write {
+            Some(wf) => wf((*own(f)).cookie, buf, n),
             None => n as isize,
         },
+        Kind::Str => 0,
         Kind::MemStream => {
-            let pos = (*f).mem_pos;
-            let m = &mut (*f).mem;
+            let pos = (*own(f)).mem_pos;
+            let m = &mut (*own(f)).mem;
             if m.len() < pos + n {
                 m.resize(pos + n, 0);
             }
             ptr::copy_nonoverlapping(buf, m.as_mut_ptr().add(pos), n);
-            (*f).mem_pos += n;
+            (*own(f)).mem_pos += n;
             memstream_publish(f);
             n as isize
         }
         Kind::FixedMem => {
-            let room = (*f).mem_cap.saturating_sub((*f).mem_pos);
+            let room = (*own(f)).mem_cap.saturating_sub((*own(f)).mem_pos);
             let k = room.min(n);
-            ptr::copy_nonoverlapping(buf, (*f).mem_user.add((*f).mem_pos), k);
-            (*f).mem_pos += k;
-            if (*f).mem_pos > (*f).mem_len {
-                (*f).mem_len = (*f).mem_pos;
-                if (*f).mem_len < (*f).mem_cap {
-                    *(*f).mem_user.add((*f).mem_len) = 0;
+            ptr::copy_nonoverlapping(buf, (*own(f)).mem_user.add((*own(f)).mem_pos), k);
+            (*own(f)).mem_pos += k;
+            if (*own(f)).mem_pos > (*own(f)).mem_len {
+                (*own(f)).mem_len = (*own(f)).mem_pos;
+                if (*own(f)).mem_len < (*own(f)).mem_cap {
+                    *(*own(f)).mem_user.add((*own(f)).mem_len) = 0;
                 }
             }
             k as isize
@@ -354,8 +404,8 @@ unsafe fn raw_write(f: *mut FILE, buf: *const u8, n: usize) -> isize {
     }
 }
 
-unsafe fn raw_seek(f: *mut FILE, off: off_t, whence: c_int) -> off_t {
-    match (*f).kind {
+pub unsafe fn raw_seek(f: *mut FILE, off: off_t, whence: c_int) -> off_t {
+    match (*own(f)).kind {
         Kind::Fd => {
             let r = fl::sys::sc3(fl::sys::LSEEK, (*f).fileno as usize, off as usize, whence as usize);
             if r < 0 {
@@ -365,10 +415,10 @@ unsafe fn raw_seek(f: *mut FILE, off: off_t, whence: c_int) -> off_t {
                 r as off_t
             }
         }
-        Kind::Cookie => match (*f).fns.seek {
+        Kind::Cookie => match (*own(f)).fns.seek {
             Some(sf) => {
                 let mut o = off;
-                if sf((*f).cookie, &mut o, whence) < 0 {
+                if sf((*own(f)).cookie, &mut o, whence) < 0 {
                     -1
                 } else {
                     o
@@ -379,11 +429,12 @@ unsafe fn raw_seek(f: *mut FILE, off: off_t, whence: c_int) -> off_t {
                 -1
             }
         },
+        Kind::Str => -1,
         Kind::MemStream | Kind::FixedMem => {
-            let len = if (*f).kind == Kind::MemStream { (*f).mem.len() } else { (*f).mem_len } as i64;
+            let len = if (*own(f)).kind == Kind::MemStream { (*own(f)).mem.len() } else { (*own(f)).mem_len } as i64;
             let base = match whence {
                 0 => 0,
-                1 => (*f).mem_pos as i64,
+                1 => (*own(f)).mem_pos as i64,
                 2 => len,
                 _ => {
                     fl::errno::set(fl::errno::EINVAL);
@@ -391,13 +442,13 @@ unsafe fn raw_seek(f: *mut FILE, off: off_t, whence: c_int) -> off_t {
                 }
             };
             let p = base + off;
-            if p < 0 || ((*f).kind == Kind::FixedMem && p as usize > (*f).mem_cap) {
+            if p < 0 || ((*own(f)).kind == Kind::FixedMem && p as usize > (*own(f)).mem_cap) {
                 fl::errno::set(fl::errno::EINVAL);
                 return -1;
             }
-            (*f).mem_pos = p as usize;
-            if (*f).kind == Kind::MemStream && (*f).mem.len() < (*f).mem_pos {
-                (*f).mem.resize((*f).mem_pos, 0);
+            (*own(f)).mem_pos = p as usize;
+            if (*own(f)).kind == Kind::MemStream && (*own(f)).mem.len() < (*own(f)).mem_pos {
+                (*own(f)).mem.resize((*own(f)).mem_pos, 0);
                 memstream_publish(f);
             }
             p
@@ -407,22 +458,22 @@ unsafe fn raw_seek(f: *mut FILE, off: off_t, whence: c_int) -> off_t {
 
 /// open_memstream: the caller's pointer always holds the contents, NUL-terminated.
 unsafe fn memstream_publish(f: *mut FILE) {
-    let m = &(*f).mem;
+    let m = &(*own(f)).mem;
     let len = m.len();
-    let old = *(*f).ms_ptr;
+    let old = *(*own(f)).ms_ptr;
     let p = umem::realloc(old as *mut c_void, len + 1) as *mut u8;
     if p.is_null() {
         return;
     }
     ptr::copy_nonoverlapping(m.as_ptr(), p, len);
     *p.add(len) = 0;
-    *(*f).ms_ptr = p;
-    *(*f).ms_size = (*f).mem_pos.min(len);
+    *(*own(f)).ms_ptr = p;
+    *(*own(f)).ms_size = (*own(f)).mem_pos.min(len);
 }
 
 // --- buffering -----------------------------------------------------------------------------
 
-unsafe fn ensure_buf(f: *mut FILE) -> bool {
+pub unsafe fn ensure_buf(f: *mut FILE) -> bool {
     if !(*f).buf_base.is_null() {
         return true;
     }
@@ -435,7 +486,7 @@ unsafe fn ensure_buf(f: *mut FILE) -> bool {
     } else {
         (*f).buf_base = p;
         (*f).buf_end = p.add(BUFSIZ);
-        (*f).owns_buf = true;
+        (*own(f)).owns_buf = true;
     }
     let b = (*f).buf_base;
     (*f).read_base = b;
@@ -448,7 +499,7 @@ unsafe fn ensure_buf(f: *mut FILE) -> bool {
 }
 
 /// Write out pending output. 0 or EOF.
-unsafe fn flush_out(f: *mut FILE) -> c_int {
+pub unsafe fn flush_out(f: *mut FILE) -> c_int {
     if (*f).flags & F_CURRENTLY_PUTTING == 0 {
         return 0;
     }
@@ -499,7 +550,7 @@ unsafe fn to_write_mode(f: *mut FILE) -> bool {
     }
     if (*f).flags & F_CURRENTLY_PUTTING == 0 {
         drop_read(f);
-        if (*f).flags & F_APPENDING != 0 && (*f).kind == Kind::Fd {
+        if (*f).flags & F_APPENDING != 0 && (*own(f)).kind == Kind::Fd {
             raw_seek(f, 0, 2);
         }
         (*f).flags |= F_CURRENTLY_PUTTING;
@@ -536,12 +587,26 @@ unsafe fn to_read_mode(f: *mut FILE) -> bool {
     true
 }
 
-unsafe fn leave_backup(f: *mut FILE) {
-    let (b, p, e) = (*f).saved;
-    (*f).read_base = b;
-    (*f).read_ptr = p;
-    (*f).read_end = e;
+pub unsafe fn leave_backup(f: *mut FILE) {
+    ((*f).read_base, (*f).read_ptr, (*f).read_end) = (*own(f)).saved;
     (*f).flags &= !F_IN_BACKUP;
+}
+/// Read what comes before the buffer: nothing yet, just at its end.
+pub unsafe fn enter_backup(f: *mut FILE) {
+    (*own(f)).saved = ((*f).read_base, (*f).read_base, (*f).read_end);
+    let b = &mut (*own(f)).backup;
+    let r = b.as_mut_ptr_range();
+    ((*f).read_base, (*f).read_ptr, (*f).read_end) = (r.start, r.end, r.end);
+    (*f).flags |= F_IN_BACKUP;
+}
+/// Make room for more in front of the backup.
+unsafe fn grow_backup(f: *mut FILE) {
+    let at = (*f).read_end as usize - (*f).read_ptr as usize;
+    let b = &mut (*own(f)).backup;
+    let more = b.len().max(64);
+    b.splice(0..0, core::iter::repeat_n(0, more));
+    let r = b.as_mut_ptr_range();
+    ((*f).read_base, (*f).read_ptr, (*f).read_end) = (r.start, r.end.sub(at), r.end);
 }
 
 /// Refill the read buffer. Returns false at end of file or error.
@@ -552,6 +617,9 @@ unsafe fn refill(f: *mut FILE) -> bool {
             return true;
         }
     }
+    if (*own(f)).kind == Kind::Str {
+        return super::iofile::_IO_str_underflow(f) != EOF;
+    }
     if !to_read_mode(f) {
         return false;
     }
@@ -561,6 +629,9 @@ unsafe fn refill(f: *mut FILE) -> bool {
         if (*o).flags & F_LINE_BUF != 0 && (*o).flags & F_CURRENTLY_PUTTING != 0 {
             flush_out(o);
         }
+    }
+    if !(*f).markers.is_null() {
+        super::iofile::save_for_markers(f);
     }
     let b = (*f).buf_base;
     let cap = (*f).buf_end as usize - b as usize;
@@ -579,6 +650,9 @@ unsafe fn refill(f: *mut FILE) -> bool {
 
 #[no_mangle]
 pub unsafe extern "C" fn __uflow(f: *mut FILE) -> c_int {
+    if (*own(f)).wide == 0 {
+        (*own(f)).wide = -1;
+    }
     if (*f).read_ptr < (*f).read_end && (*f).flags & F_CURRENTLY_PUTTING == 0 {
         let c = *(*f).read_ptr;
         (*f).read_ptr = (*f).read_ptr.add(1);
@@ -594,6 +668,9 @@ pub unsafe extern "C" fn __uflow(f: *mut FILE) -> c_int {
 
 #[no_mangle]
 pub unsafe extern "C" fn __underflow(f: *mut FILE) -> c_int {
+    if (*own(f)).wide == 0 {
+        (*own(f)).wide = -1;
+    }
     if (*f).read_ptr < (*f).read_end && (*f).flags & F_CURRENTLY_PUTTING == 0 {
         return *(*f).read_ptr as c_int;
     }
@@ -605,6 +682,9 @@ pub unsafe extern "C" fn __underflow(f: *mut FILE) -> c_int {
 
 #[no_mangle]
 pub unsafe extern "C" fn __overflow(f: *mut FILE, c: c_int) -> c_int {
+    if (*own(f)).kind == Kind::Str {
+        return super::iofile::_IO_str_overflow(f, c);
+    }
     if !to_write_mode(f) {
         return EOF;
     }
@@ -629,8 +709,14 @@ pub unsafe extern "C" fn __overflow(f: *mut FILE, c: c_int) -> c_int {
 // --- reading and writing --------------------------------------------------------------------
 
 pub unsafe fn put_bytes(f: *mut FILE, mut s: &[u8]) -> usize {
+    if (*own(f)).wide == 0 {
+        (*own(f)).wide = -1;
+    }
     if s.is_empty() {
         return 0;
+    }
+    if (*own(f)).kind == Kind::Str {
+        return s.iter().take_while(|c| super::iofile::_IO_str_overflow(f, c_int::from(**c)) != EOF).count();
     }
     if !to_write_mode(f) {
         return 0;
@@ -681,6 +767,9 @@ pub unsafe fn put_bytes(f: *mut FILE, mut s: &[u8]) -> usize {
 }
 
 pub unsafe fn get_bytes(f: *mut FILE, buf: *mut u8, n: usize) -> usize {
+    if (*own(f)).wide == 0 {
+        (*own(f)).wide = -1;
+    }
     let mut done = 0;
     while done < n {
         let avail = (*f).read_end as usize - (*f).read_ptr as usize;
@@ -695,12 +784,12 @@ pub unsafe fn get_bytes(f: *mut FILE, buf: *mut u8, n: usize) -> usize {
             leave_backup(f);
             continue;
         }
-        if !to_read_mode(f) {
+        if (*own(f)).kind != Kind::Str && !to_read_mode(f) {
             break;
         }
         // big reads go straight into the caller's buffer
         let cap = (*f).buf_end as usize - (*f).buf_base as usize;
-        if n - done >= cap && (*f).flags & F_UNBUFFERED == 0 {
+        if n - done >= cap && (*f).flags & F_UNBUFFERED == 0 && (*f).markers.is_null() && (*own(f)).kind != Kind::Str {
             let r = raw_read(f, buf.add(done), n - done);
             if r <= 0 {
                 (*f).flags |= if r == 0 { F_EOF } else { F_ERR };
@@ -963,15 +1052,10 @@ pub unsafe extern "C" fn ungetc(c: c_int, f: *mut FILE) -> c_int {
         *(*f).read_ptr = c as u8;
     } else {
         if (*f).flags & F_IN_BACKUP == 0 {
-            (*f).saved = ((*f).read_base, (*f).read_ptr, (*f).read_end);
-            let b = (*f).backup.as_mut_ptr();
-            (*f).read_base = b;
-            (*f).read_end = b.add(8);
-            (*f).read_ptr = b.add(8);
-            (*f).flags |= F_IN_BACKUP;
+            enter_backup(f);
         }
         if (*f).read_ptr == (*f).read_base {
-            return EOF;
+            grow_backup(f);
         }
         (*f).read_ptr = (*f).read_ptr.sub(1);
         *(*f).read_ptr = c as u8;
@@ -1016,7 +1100,7 @@ pub unsafe extern "C" fn clearerr_unlocked(f: *mut FILE) {
 }
 #[no_mangle]
 pub unsafe extern "C" fn fileno(f: *mut FILE) -> c_int {
-    if (*f).kind != Kind::Fd {
+    if (*own(f)).kind != Kind::Fd {
         fl::errno::set(fl::errno::EBADF);
         return -1;
     }
@@ -1034,7 +1118,13 @@ pub unsafe extern "C" fn fflush(f: *mut FILE) -> c_int {
     if f.is_null() {
         let list = {
             let _g = LIST_LOCK.guard();
-            (*ptr::addr_of!(LIST)).clone()
+            let mut v = Vec::new();
+            let mut at = _IO_list_all;
+            while !at.is_null() {
+                v.push(at);
+                at = (*at).chain;
+            }
+            v
         };
         let mut r = 0;
         for f in list {
@@ -1058,7 +1148,7 @@ pub unsafe extern "C" fn fflush_unlocked(f: *mut FILE) -> c_int {
         return flush_out(f);
     }
     // a reading stream: drop the buffer, putting the file position back
-    if (*f).kind == Kind::Fd && (*f).read_ptr < (*f).read_end {
+    if (*own(f)).kind == Kind::Fd && (*f).read_ptr < (*f).read_end {
         drop_read(f);
     }
     0
@@ -1074,6 +1164,9 @@ pub unsafe extern "C" fn _IO_flush_all() -> c_int {
 }
 
 pub unsafe fn seek(f: *mut FILE, off: off_t, whence: c_int) -> c_int {
+    if (*own(f)).kind == Kind::Str {
+        return if super::iofile::_IO_str_seekoff(f, off, whence, 3) < 0 { -1 } else { 0 };
+    }
     if (*f).flags & F_CURRENTLY_PUTTING != 0 && flush_out(f) != 0 {
         return -1;
     }
@@ -1123,8 +1216,9 @@ pub unsafe extern "C" fn fseek(f: *mut FILE, off: i64, whence: c_int) -> c_int {
 #[no_mangle]
 pub unsafe extern "C" fn ftello(f: *mut FILE) -> off_t {
     let _l = locked(f);
-    let pos = match (*f).kind {
-        Kind::MemStream | Kind::FixedMem => (*f).mem_pos as i64,
+    let pos = match (*own(f)).kind {
+        Kind::Str => return super::iofile::_IO_str_seekoff(f, 0, 1, 0),
+        Kind::MemStream | Kind::FixedMem => (*own(f)).mem_pos as i64,
         _ => raw_seek(f, 0, 1),
     };
     if pos < 0 {
@@ -1136,7 +1230,7 @@ pub unsafe extern "C" fn ftello(f: *mut FILE) -> off_t {
     } else {
         p -= ((*f).read_end as usize - (*f).read_ptr as usize) as i64;
         if (*f).flags & F_IN_BACKUP != 0 {
-            let (_, sp, se) = (*f).saved;
+            let (_, sp, se) = (*own(f)).saved;
             p -= (se as usize - sp as usize) as i64;
         }
     }
@@ -1196,10 +1290,10 @@ pub unsafe extern "C" fn setvbuf(f: *mut FILE, buf: *mut c_char, mode: c_int, si
         _ => return -1,
     }
     if !buf.is_null() && size > 0 && mode != 2 {
-        if (*f).owns_buf {
+        if (*own(f)).owns_buf {
             fl::malloc::ifree((*f).buf_base);
         }
-        (*f).owns_buf = false;
+        (*own(f)).owns_buf = false;
         (*f).buf_base = buf;
         (*f).buf_end = buf.add(size);
         let b = buf;
@@ -1297,7 +1391,7 @@ pub unsafe extern "C" fn _flushlbf() {
 // --- opening and closing ------------------------------------------------------------------
 
 /// Parse an fopen mode: (open flags, stream flags).
-fn parse_mode(m: &[u8]) -> Option<(i32, i32)> {
+pub fn parse_mode(m: &[u8]) -> Option<(i32, i32)> {
     const O_WRONLY: i32 = 1;
     const O_RDWR: i32 = 2;
     const O_CREAT: i32 = 0o100;
@@ -1327,14 +1421,18 @@ fn parse_mode(m: &[u8]) -> Option<(i32, i32)> {
 }
 
 unsafe fn new_file(fd: i32, sf: i32) -> *mut FILE {
-    let f = fl::malloc::imalloc(core::mem::size_of::<FILE>()) as *mut FILE;
+    /// Both in one piece
+    #[repr(C)]
+    struct Both(FILE, Own);
+    let f = fl::malloc::imalloc(size_of::<Both>()) as *mut FILE;
     if f.is_null() {
         return f;
     }
-    ptr::write(f, blank(fd, sf));
-    (*f).owns_file = true;
-    let _g = LIST_LOCK.guard();
-    (*ptr::addr_of_mut!(LIST)).push(f);
+    let o = f.byte_add(core::mem::offset_of!(Both, 1)).cast::<Own>();
+    o.write(NOTHING);
+    f.write(blank(fd, sf, o, ptr::null_mut()));
+    (*own(f)).owns_file = true;
+    link(f);
     f
 }
 
@@ -1423,39 +1521,31 @@ pub unsafe extern "C" fn fclose(f: *mut FILE) -> c_int {
             r = EOF;
         }
     }
-    {
-        let _g = LIST_LOCK.guard();
-        let l = &mut *ptr::addr_of_mut!(LIST);
-        if let Some(i) = l.iter().position(|&x| x == f) {
-            l.remove(i);
-        }
-    }
-    match (*f).kind {
+    unlink(f);
+    match (*own(f)).kind {
         Kind::Fd => {
-            if !(*f).no_close && fl::sys::sc1(fl::sys::CLOSE, (*f).fileno as usize) < 0 {
+            if !(*own(f)).no_close && fl::sys::sc1(fl::sys::CLOSE, (*f).fileno as usize) < 0 {
                 r = EOF;
             }
         }
         Kind::Cookie => {
-            if let Some(c) = (*f).fns.close {
-                if c((*f).cookie) < 0 {
+            if let Some(c) = (*own(f)).fns.close {
+                if c((*own(f)).cookie) < 0 {
                     r = EOF;
                 }
             }
         }
         Kind::MemStream => memstream_publish(f),
-        Kind::FixedMem => {
-            if (*f).owns_buf && !(*f).mem_user.is_null() && (*f).mem_user != (*f).buf_base {
-                // fmemopen(NULL, ...) made its own buffer
-            }
-        }
+        // fmemopen(NULL, ...) made its own.
+        Kind::FixedMem if (*own(f)).no_close => fl::malloc::ifree((*own(f)).mem_user),
+        Kind::FixedMem | Kind::Str => {}
     }
-    if (*f).owns_buf {
+    if (*own(f)).owns_buf {
         fl::malloc::ifree((*f).buf_base);
-        (*f).owns_buf = false;
+        (*own(f)).owns_buf = false;
     }
-    if (*f).owns_file {
-        ptr::drop_in_place(f);
+    if (*own(f)).owns_file {
+        ptr::drop_in_place(own(f));
         fl::malloc::ifree(f as *mut u8);
     } else {
         (*f).flags |= F_ERR;
@@ -1477,9 +1567,9 @@ pub unsafe extern "C" fn fopencookie(cookie: *mut c_void, mode: *const c_char, f
     };
     let f = new_file(-1, sf);
     if !f.is_null() {
-        (*f).kind = Kind::Cookie;
-        (*f).cookie = cookie;
-        (*f).fns = fns;
+        (*own(f)).kind = Kind::Cookie;
+        (*own(f)).cookie = cookie;
+        (*own(f)).fns = fns;
     }
     f
 }
@@ -1488,9 +1578,9 @@ pub unsafe extern "C" fn fopencookie(cookie: *mut c_void, mode: *const c_char, f
 pub unsafe extern "C" fn open_memstream(p: *mut *mut c_char, size: *mut size_t) -> *mut FILE {
     let f = new_file(-1, F_NO_READS);
     if !f.is_null() {
-        (*f).kind = Kind::MemStream;
-        (*f).ms_ptr = p;
-        (*f).ms_size = size;
+        (*own(f)).kind = Kind::MemStream;
+        (*own(f)).ms_ptr = p;
+        (*own(f)).ms_size = size;
         *p = ptr::null_mut();
         memstream_publish(f);
     }
@@ -1508,16 +1598,16 @@ pub unsafe extern "C" fn fmemopen(buf: *mut c_void, size: size_t, mode: *const c
     if f.is_null() {
         return f;
     }
-    (*f).kind = Kind::FixedMem;
+    (*own(f)).kind = Kind::FixedMem;
     let b = if buf.is_null() {
-        let p = fl::malloc::icalloc(1, size.max(1));
-        p
+        (*own(f)).no_close = true;
+        fl::malloc::icalloc(1, size.max(1))
     } else {
         buf as *mut u8
     };
-    (*f).mem_user = b;
-    (*f).mem_cap = size;
-    (*f).mem_len = match m.first() {
+    (*own(f)).mem_user = b;
+    (*own(f)).mem_cap = size;
+    (*own(f)).mem_len = match m.first() {
         Some(b'w') => {
             if size > 0 {
                 *b = 0;
@@ -1528,7 +1618,7 @@ pub unsafe extern "C" fn fmemopen(buf: *mut c_void, size: size_t, mode: *const c
         _ => size,
     };
     if m.first() == Some(&b'a') {
-        (*f).mem_pos = (*f).mem_len;
+        (*own(f)).mem_pos = (*own(f)).mem_len;
     }
     f
 }
@@ -1582,14 +1672,14 @@ pub unsafe extern "C" fn popen(cmd: *const c_char, mode: *const c_char) -> *mut 
     fl::sys::sc1(fl::sys::CLOSE, theirs as usize);
     let f = new_file(ours, if reading { F_NO_WRITES } else { F_NO_READS });
     if !f.is_null() {
-        (*f).pid = pid as i32;
+        (*own(f)).pid = pid as i32;
     }
     f
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn pclose(f: *mut FILE) -> c_int {
-    let pid = (*f).pid;
+    let pid = (*own(f)).pid;
     fclose(f);
     let mut status = 0i32;
     loop {
@@ -1634,6 +1724,7 @@ const WEOF: u32 = 0xffff_ffff;
 #[no_mangle]
 pub unsafe extern "C" fn fgetwc(f: *mut FILE) -> u32 {
     let _l = locked(f);
+    fwide(f, 1);
     let c0 = getc_unl(f);
     if c0 == EOF {
         return WEOF;
@@ -1675,6 +1766,7 @@ pub unsafe extern "C" fn fputwc(c: u32, f: *mut FILE) -> u32 {
     let mut b = [0u8; 4];
     let n = super::locale::utf8_encode(c, &mut b);
     let _l = locked(f);
+    fwide(f, 1);
     if put_bytes(f, &b[..n]) < n {
         WEOF
     } else {
@@ -1733,8 +1825,9 @@ pub unsafe extern "C" fn fgetws(s: *mut i32, n: c_int, f: *mut FILE) -> *mut i32
 }
 #[no_mangle]
 pub unsafe extern "C" fn fwide(f: *mut FILE, mode: c_int) -> c_int {
-    if (*f).wide == 0 && mode != 0 {
-        (*f).wide = mode.signum();
+    // Bytes and wide characters may be mixed here; this only tells what came first.
+    if (*own(f)).wide == 0 && mode != 0 {
+        (*own(f)).wide = mode.signum();
     }
-    (*f).wide
+    (*own(f)).wide
 }

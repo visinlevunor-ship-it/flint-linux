@@ -63,6 +63,10 @@ def build(work):
         if lib:
             shutil.copy(lib[1], ap)
     shutil.copy(hostapd, ap)
+    # OpenSSL has the old ciphers of MS-CHAPv2 in a module of its own.
+    modules = re.search(r'"(.*)"', subprocess.check_output(["openssl", "version", "-m"], text=True))[1]
+    shutil.copy(os.path.join(modules, "legacy.so"), ap)
+    open(os.path.join(ap, "openssl.cnf"), "w").close()
     for name, (conf, _, _) in NETWORKS.items():
         with open(os.path.join(ap, name + ".conf"), "w") as f:
             f.write(f"interface=wlan1\ndriver=nl80211\nssid={name}\nhw_mode=g\nchannel=1\nwpa=2\nrsn_pairwise=CCMP\n{conf}")
@@ -120,8 +124,10 @@ class Machine:
 
 
 def start_ap(m, conf):
+    m.run("export OPENSSL_MODULES=/opt/ap OPENSSL_CONF=/opt/ap/openssl.cnf; echo env-$?-end", r"env-0-end")
     m.run(f"AP=/opt/ap; $AP/ld-linux-x86-64.so.2 --library-path $AP $AP/hostapd -B -P /run/ap.pid $AP/{conf}.conf; echo ap-$?-end", r"ap-\d+-end")
     if not m.text[:m.at].endswith("ap-0-end"):
+        m.run(f"$AP/ld-linux-x86-64.so.2 --library-path $AP $AP/hostapd -dd $AP/{conf}.conf | grep -iE 'ssl|tls|eap|cert' | tail -n 15; echo why-$?-end", r"why-\d+-end")
         raise AssertionError("hostapd did not start")
 
 
@@ -166,7 +172,8 @@ try:
             print(f"ok   {name}", flush=True)
         except AssertionError as e:
             failed.append(name)
-            log = m.text[start:][-2500:]
+            # What was typed comes back once per key.
+            log = re.sub(r"[^\n]*\x1b\[J", "", m.text[start:])[-2500:]
             print(f"FAIL {name}: {e}\n{log}\n", flush=True)
             if os.environ.get("GITHUB_ACTIONS"):
                 print(f"::error title=wifi {name}::" + f"{e}\n{log[-1200:]}".replace("%", "%25").replace("\n", "%0A"))

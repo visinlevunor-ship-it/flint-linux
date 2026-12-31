@@ -71,7 +71,17 @@ pub struct Thread {
     /// policy and priority
     pub ceilings: *mut [u32; 100],
     pub own_priority: (i32, i32),
+    /// Where the kernel writes which processor the thread is on (struct rseq)
+    pub rseq: Rseq,
+    /// For a debugger: does it want to hear of this thread's events, which, the latest one (its
+    /// number and data), and the next thread with one
+    pub report_events: bool,
+    pub event_mask: [u32; 2],
+    pub event: (u32, usize),
+    pub next_event: usize,
 }
+#[repr(C, align(32))]
+pub struct Rseq(pub [u32; 8]);
 
 /// One object's TLS template and where its block sits: `offset` bytes below the thread
 /// pointer (x86-64 variant II). A static program has one; flint-glibc's loader adds one per

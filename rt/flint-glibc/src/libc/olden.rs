@@ -17,7 +17,6 @@ type P = *mut c_void;
 const EINVAL: c_int = 22;
 const EADDRINUSE: c_int = 98;
 const EAFNOSUPPORT: c_int = 97;
-const EPFNOSUPPORT: c_int = 96;
 const EAGAIN: c_int = 11;
 const AF_INET: u16 = 2;
 const AF_INET6: u16 = 10;
@@ -63,6 +62,10 @@ struct Passwd {
 unsafe fn warn(m: &[u8]) {
     stdio::put_bytes(stdio::stderr_file(), &[m, b"\n"].concat());
 }
+/// The same with the program's name in front
+unsafe fn tell(m: &[u8]) {
+    warn(&[fl::mem::cstr(*super::start::PROGNAME), b": ", m].concat());
+}
 unsafe fn why(e: c_int) -> &'static [u8] {
     fl::mem::cstr(strerror(e))
 }
@@ -78,7 +81,8 @@ unsafe fn give(s: &[u8]) -> *mut c_char {
 pub extern "C" fn __libc_sa_len(family: u16) -> c_int {
     match family {
         1 => 110,
-        2 | 3 | 4 | 5 | 18 | 19 => 16,
+        2 | 3 | 4 | 5 | 19 => 16,
+        18 => 32,
         10 | 11 => 28,
         17 => 20,
         _ => 0,
@@ -133,7 +137,7 @@ pub unsafe extern "C" fn bindresvport(s: c_int, addr: *mut u8) -> c_int {
     own[..2].copy_from_slice(&AF_INET.to_ne_bytes());
     let a = if addr.is_null() { own.as_mut_ptr() } else { addr };
     if a.cast::<u16>().read_unaligned() != AF_INET {
-        return fail(EPFNOSUPPORT);
+        return fail(EAFNOSUPPORT);
     }
     let mut port = PORT.load(Ordering::Relaxed);
     if port == 0 {
@@ -506,21 +510,21 @@ pub unsafe extern "C" fn ruserpass(host: *const c_char, aname: *mut *const c_cha
                             }
                         }
                     }
-                    b"password" | b"passwd" | b"account" => {
-                        let secret = word != b"account";
-                        let own = !(*aname).is_null() && fl::mem::cstr(*aname) == b"anonymous";
-                        if mode & 0o77 != 0 && !(secret && own) {
-                            warn(b"Error: .netrc file is readable by others.");
-                            warn(if secret { b"Remove 'password' line or make file unreadable by others." } else { b"Remove account or make file unreadable by others." });
+                    b"password" | b"passwd" => {
+                        let anonymous = !(*aname).is_null() && fl::mem::cstr(*aname) == b"anonymous";
+                        if mode & 0o77 != 0 && !anonymous {
+                            tell(b"Error: .netrc file is readable by others.");
+                            tell(b"Remove 'password' line or make file unreadable by others.");
                             return -1;
                         }
                         i += 1;
-                        if let Some(n) = t.get(i).filter(|_| secret && (*apass).is_null()) {
+                        if let Some(n) = t.get(i).filter(|_| (*apass).is_null()) {
                             *apass = give(n);
                         }
                     }
+                    b"account" => {}
                     b"macdef" => break,
-                    w => warn(&[b"Unknown .netrc keyword ", w].concat()),
+                    w => tell(&[b"Unknown .netrc keyword ", w].concat()),
                 }
                 i += 1;
             }
@@ -1047,17 +1051,16 @@ pub unsafe extern "C" fn __nss_configure_lookup(db: *const c_char, line: *const 
     const ALL: [&[u8]; 16] = [b"aliases", b"ethers", b"group", b"group_compat", b"gshadow", b"hosts", b"initgroups", b"netgroup", b"networks", b"passwd", b"passwd_compat", b"protocols", b"publickey", b"rpc", b"services", b"shadow"];
     let d = fl::mem::cstr(db);
     if !ALL.contains(&d) && d != b"shadow_compat" {
-        return fail(EINVAL);
+        return -1;
     }
     let t = fl::mem::cstr(line);
     // NAME [STATUS=action ...] ...
-    let mut names = 0;
     let mut i = 0;
     while i < t.len() {
         if t[i].is_ascii_whitespace() {
             i += 1;
         } else if t[i] == b'[' {
-            let Some(end) = t[i..].iter().position(|c| *c == b']').filter(|_| names > 0) else { return fail(EINVAL) };
+            let Some(end) = t[i..].iter().position(|c| *c == b']')else { return fail(EINVAL) };
             for a in t[i + 1..i + end].split(u8::is_ascii_whitespace).filter(|a| !a.is_empty()) {
                 let a = a.strip_prefix(b"!").unwrap_or(a).to_ascii_lowercase();
                 let Some(eq) = a.iter().position(|c| *c == b'=') else { return fail(EINVAL) };
@@ -1068,10 +1071,9 @@ pub unsafe extern "C" fn __nss_configure_lookup(db: *const c_char, line: *const 
             i += end + 1;
         } else {
             i += t[i..].iter().take_while(|c| !c.is_ascii_whitespace() && **c != b'[').count();
-            names += 1;
         }
     }
-    if names == 0 { fail(EINVAL) } else { 0 }
+    0
 }
 /// Print a floating point number the way a printf_info says, for functions given to
 /// register_printf_function.
@@ -1083,12 +1085,22 @@ pub unsafe extern "C" fn __printf_fp(f: *mut FILE, i: *const super::hooks::Info,
     let (fmt, long) = (*i).format();
     if long {
         // A long double goes on the stack whole: two words, as print() makes them.
-        let v = (*args).cast::<*const [u64; 2]>().read();
-        return super::printf::long_double(f, &fmt, *v);
+        return super::printf::long_double(f, &fmt, (*args).cast::<[u64; 2]>().read());
     }
-    let v = (*args).cast::<*const f64>().read();
-    fprintf(f, fmt.as_ptr(), *v)
+    fprintf(f, fmt.as_ptr(), (*args).cast::<f64>().read())
 }
+
+/// What /etc/host.conf says, as glibc's resolver keeps it: whether that was read, how many domains to
+/// trim (and which), and flags. Only "multi on" (4) means anything here, and is always so.
+#[repr(C)]
+pub struct HostConf {
+    read: c_int,
+    trims: c_int,
+    trim: [*const c_char; 4],
+    flags: u32,
+}
+#[no_mangle]
+pub static mut _res_hconf: HostConf = HostConf { read: 1, trims: 0, trim: [ptr::null(); 4], flags: 4 };
 
 // --- the processor ------------------------------------------------------------------------------------------------------
 

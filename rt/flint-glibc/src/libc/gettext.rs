@@ -376,7 +376,8 @@ unsafe fn find(domain: *const c_char, msg: *const c_char, plural: Option<u64>, c
         return None;
     }
     let name = locale::name_of(category);
-    if name == b"C" {
+    // C.UTF-8 has no language either.
+    if name == b"C" || name.starts_with(b"C.") {
         return None;
     }
     let _g = LOCK.guard();

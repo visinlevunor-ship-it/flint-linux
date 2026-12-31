@@ -521,28 +521,21 @@ macro_rules! symbols {
         ];
     };
 }
-symbols! { #[no_mangle] pub __p_class_syms, 6:
-    1 "IN" "", 3 "CHAOS" "", 4 "HS" "", 4 "HESIOD" "", 255 "ANY" "",
+symbols! { #[no_mangle] pub __p_class_syms, 7:
+    1 "IN" "", 3 "CHAOS" "", 4 "HS" "", 4 "HESIOD" "", 255 "ANY" "", 254 "NONE" "",
 }
-symbols! { #[no_mangle] pub __p_type_syms, 81:
-    1 "A" "address", 2 "NS" "name server", 3 "MD" "mail destination (deprecated)", 4 "MF" "mail forwarder (deprecated)",
-    5 "CNAME" "canonical name", 6 "SOA" "start of authority", 7 "MB" "mailbox", 8 "MG" "mail group member", 9 "MR" "mail rename",
-    10 "NULL" "null", 11 "WKS" "well-known service (deprecated)", 12 "PTR" "domain name pointer", 13 "HINFO" "host information",
-    14 "MINFO" "mailbox information", 15 "MX" "mail exchanger", 16 "TXT" "text", 17 "RP" "responsible person", 18 "AFSDB" "DCE or AFS server",
-    19 "X25" "X25 address", 20 "ISDN" "ISDN address", 21 "RT" "router", 22 "NSAP" "nsap address", 23 "NSAP_PTR" "domain name pointer",
-    24 "SIG" "signature", 25 "KEY" "key", 26 "PX" "mapping information", 27 "GPOS" "geographical position (withdrawn)",
-    28 "AAAA" "IPv6 address", 29 "LOC" "location", 30 "NXT" "next valid name (unimplemented)", 31 "EID" "endpoint identifier (unimplemented)",
-    32 "NIMLOC" "NIMROD locator (unimplemented)", 33 "SRV" "server selection", 34 "ATMA" "ATM address (unimplemented)",
-    35 "NAPTR" "naptr", 36 "KX" "key exchange", 37 "CERT" "certificate", 38 "A6" "IPv6 address (experminental)",
-    39 "DNAME" "non-terminal redirection", 40 "SINK" "kitchen sink (experimental)", 41 "OPT" "opt", 42 "APL" "apl", 43 "DS" "delegation signer",
-    44 "SSHFP" "SSH fingerprint", 45 "IPSECKEY" "IPSECKEY", 46 "RRSIG" "rrsig", 47 "NSEC" "nsec", 48 "DNSKEY" "DNS key",
-    49 "DHCID" "dynamic host configuration identifier", 50 "NSEC3" "nsec3", 51 "NSEC3PARAM" "NSEC3 parameters", 52 "TLSA" "TLSA",
-    55 "HIP" "HIP", 56 "NINFO" "", 57 "RKEY" "", 58 "TALINK" "", 59 "CDS" "", 60 "CDNSKEY" "", 61 "OPENPGPKEY" "", 62 "CSYNC" "",
-    99 "SPF" "SPF", 100 "UINFO" "user information (unimplemented)", 101 "UID" "user ID (unimplemented)", 102 "GID" "group ID (unimplemented)",
-    103 "UNSPEC" "unspecified data (unimplemented)", 104 "NID" "", 105 "L32" "", 106 "L64" "", 107 "LP" "", 108 "EUI48" "", 109 "EUI64" "",
-    249 "TKEY" "tkey", 250 "TSIG" "transaction signature", 251 "IXFR" "incremental zone transfer", 252 "AXFR" "zone transfer",
-    253 "MAILB" "mailbox-related data (deprecated)", 254 "MAILA" "mail agent (deprecated)", 255 "ANY" "\"any\"",
-    256 "URI" "URI", 257 "CAA" "",
+symbols! { #[no_mangle] pub __p_type_syms, 45:
+    1 "A" "address", 2 "NS" "name server", 3 "MD" "mail destination (deprecated)", 4 "MF" "mail forwarder (deprecated)", 5 "CNAME" "canonical name",
+    6 "SOA" "start of authority", 7 "MB" "mailbox", 8 "MG" "mail group member", 9 "MR" "mail rename", 10 "NULL" "null",
+    11 "WKS" "well-known service (deprecated)", 12 "PTR" "domain name pointer", 13 "HINFO" "host information", 14 "MINFO" "mailbox information",
+    15 "MX" "mail exchanger", 16 "TXT" "text", 17 "RP" "responsible person", 18 "AFSDB" "DCE or AFS server", 19 "X25" "X25 address",
+    20 "ISDN" "ISDN address", 21 "RT" "router", 22 "NSAP" "nsap address", 23 "NSAP_PTR" "domain name pointer", 24 "SIG" "signature", 25 "KEY" "key",
+    26 "PX" "mapping information", 27 "GPOS" "geographical position (withdrawn)", 28 "AAAA" "IPv6 address", 29 "LOC" "location",
+    30 "NXT" "next valid name (unimplemented)", 31 "EID" "endpoint identifier (unimplemented)", 32 "NIMLOC" "NIMROD locator (unimplemented)",
+    33 "SRV" "server selection", 34 "ATMA" "ATM address (unimplemented)", 39 "DNAME" "Non-terminal DNAME (for IPv6)",
+    250 "TSIG" "transaction signature", 251 "IXFR" "incremental zone transfer", 252 "AXFR" "zone transfer",
+    253 "MAILB" "mailbox-related data (deprecated)", 254 "MAILA" "mail agent (deprecated)", 35 "NAPTR" "URN Naming Authority", 36 "KX" "Key Exchange",
+    37 "CERT" "Certificate", 255 "ANY" "\"any\"",
 }
 symbols! { P_RCODES, 17:
     0 "NOERROR" "no error", 1 "FORMERR" "format error", 2 "SERVFAIL" "server failed", 3 "NXDOMAIN" "no such domain name", 4 "NOTIMP" "not implemented",
@@ -582,17 +575,17 @@ pub unsafe extern "C" fn __sym_ntop(s: *const Symbol, n: c_int, ok: *mut c_int) 
     tell(ok, f.is_some());
     f.map_or_else(|| keep!(format!("{n}")).cast_const(), |f| f.human)
 }
-unsafe fn name_or<'a>(s: *const Symbol, n: c_int, prefix: &str) -> alloc::borrow::Cow<'a, str> {
+unsafe fn name_or<'a>(s: *const Symbol, n: c_int) -> alloc::borrow::Cow<'a, str> {
     match find(s, n) {
         Some(f) => String::from_utf8_lossy(text(f.name)),
-        None => format!("{prefix}{n}").into(),
+        None => format!("{n}").into(),
     }
 }
 unsafe fn type_name<'a>(n: c_int) -> alloc::borrow::Cow<'a, str> {
-    name_or(__p_type_syms.as_ptr(), n, "TYPE")
+    name_or(__p_type_syms.as_ptr(), n)
 }
 unsafe fn class_name<'a>(n: c_int) -> alloc::borrow::Cow<'a, str> {
-    name_or(__p_class_syms.as_ptr(), n, "CLASS")
+    name_or(__p_class_syms.as_ptr(), n)
 }
 /// The names of what a program may set in _res.options.
 fn option_name(o: u64) -> String {
@@ -606,7 +599,7 @@ fn option_name(o: u64) -> String {
 c! {
     __p_class(n: c_int) -> *const c_char = keep!(class_name(n).as_bytes());
     __p_type(n: c_int) -> *const c_char = keep!(type_name(n).as_bytes());
-    __p_rcode(n: c_int) -> *const c_char = keep!(name_or(P_RCODES.as_ptr(), n, "").as_bytes());
+    __p_rcode(n: c_int) -> *const c_char = keep!(name_or(P_RCODES.as_ptr(), n).as_bytes());
     __p_option(o: u64) -> *const c_char = keep!(option_name(o));
     __p_time(t: u32) -> *const c_char = keep!(ttl_text(t.into()));
 }
@@ -843,7 +836,7 @@ pub unsafe extern "C" fn __fp_nquery(msg: *const u8, len: c_int, f: *mut FILE) {
     let (id, flags) = (n(0), n(2));
     let count = [n(4), n(6), n(8), n(10)];
     let opcode = usize::from(flags >> 11 & 15);
-    let mut o = format!(";; ->>HEADER<<- opcode: {}, status: {}, id: {id}\n;; flags:", String::from_utf8_lossy(text(_res_opcodes.0[opcode])), name_or(P_RCODES.as_ptr(), (flags & 15).into(), ""));
+    let mut o = format!(";; ->>HEADER<<- opcode: {}, status: {}, id: {id}\n;; flags:", String::from_utf8_lossy(text(_res_opcodes.0[opcode])), name_or(P_RCODES.as_ptr(), (flags & 15).into()));
     for (bit, name) in [(0x8000, "qr"), (0x400, "aa"), (0x200, "tc"), (0x100, "rd"), (0x80, "ra"), (0x40, "??"), (0x20, "ad"), (0x10, "cd")] {
         if flags & bit != 0 {
             o += &format!(" {name}");

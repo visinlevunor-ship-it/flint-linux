@@ -49,21 +49,63 @@ pub fn tlsdesc_static() -> usize {
 unsafe fn on_create(t: *mut fl::tls::Thread) {
     let _g = LOCK.guard();
     st().threads.push(t as usize);
+    crate::libc::threaddb::update(&st().threads);
     crate::libc::set_multithreaded();
+    crate::libc::threaddb::created(t);
 }
 
 unsafe fn on_exit(t: *mut fl::tls::Thread) {
     crate::libc::run_thread_dtors();
+    crate::libc::threaddb::dying(t);
+    on_forget(t);
+}
+unsafe fn on_forget(t: *mut fl::tls::Thread) {
     let _g = LOCK.guard();
     let th = &mut st().threads;
     if let Some(i) = th.iter().position(|&x| x == t as usize) {
         th.swap_remove(i);
+    }
+    crate::libc::threaddb::update(th);
+}
+
+// --- restartable sequences: the kernel keeps the number of the processor in every thread's block -----
+
+#[no_mangle]
+pub static __rseq_offset: isize = core::mem::offset_of!(fl::tls::Thread, rseq) as isize;
+/// How much of it is in use; 0 if the kernel does not do this.
+#[no_mangle]
+pub static mut __rseq_size: u32 = 0;
+#[no_mangle]
+pub static __rseq_flags: u32 = 0;
+const RSEQ_SIGNATURE: usize = 0x5305_3053;
+unsafe fn rseq_begin(t: *mut fl::tls::Thread) {
+    let r = ptr::addr_of_mut!((*t).rseq);
+    // cpu_id: not known yet, or not possible
+    (*r).0[1] = u32::MAX;
+    if fl::sys::sc4(334, r as usize, 32, 0, RSEQ_SIGNATURE) < 0 {
+        (*r).0[1] = u32::MAX - 1;
+    }
+}
+/// The block may be unmapped soon: the kernel must not write to it any more.
+unsafe fn rseq_end(t: *mut fl::tls::Thread) {
+    let r = ptr::addr_of_mut!((*t).rseq);
+    if (*r).0[1] != u32::MAX - 1 {
+        fl::sys::sc4(334, r as usize, 32, 1, RSEQ_SIGNATURE);
     }
 }
 
 pub unsafe fn install_thread_hooks() {
     fl::thread::CREATE_HOOK = Some(on_create);
     fl::thread::EXIT_HOOK = Some(on_exit);
+    fl::thread::FORGET_HOOK = Some(on_forget);
+    fl::thread::BEGIN_HOOK = Some(rseq_begin);
+    fl::thread::END_HOOK = Some(rseq_end);
+    let me = fl::tls::current();
+    rseq_begin(me);
+    if (*me).rseq.0[1] != u32::MAX - 1 {
+        __rseq_size = 20;
+    }
+    crate::libc::threaddb::update(&st().threads);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -127,9 +169,11 @@ pub unsafe extern "C" fn dlopen(file: *const c_char, mode: c_int) -> *mut c_void
         set_error(b"object not loaded (RTLD_NOLOAD)");
         return ptr::null_mut();
     }
+    debug_state(1);
     let root = match loader::load(name, caller) {
         Ok(d) => d,
         Err(e) => {
+            debug_state(0);
             set_error(e.as_bytes());
             return ptr::null_mut();
         }
@@ -186,8 +230,38 @@ pub unsafe extern "C" fn dlopen(file: *const c_char, mode: c_int) -> *mut c_void
     for d in out {
         loader::run_init(d, argc, argv, env);
     }
+    debug_state(0);
     root as *mut c_void
 }
+
+// --- for debuggers: the list of loaded objects ---------------------------------------------------------
+
+/// struct r_debug
+#[repr(C)]
+pub struct Debug {
+    version: c_int,
+    map: *mut Dso,
+    stop: usize,
+    state: c_int,
+    loader: usize,
+}
+#[no_mangle]
+pub static mut _r_debug: Debug = Debug { version: 1, map: ptr::null_mut(), stop: 0, state: 0, loader: 0 };
+/// A debugger stops here whenever the list has changed.
+#[no_mangle]
+#[inline(never)]
+pub extern "C" fn _dl_debug_state() {
+    core::hint::black_box(());
+}
+/// 0: the list is as it should be, 1: objects are being added
+pub unsafe fn debug_state(state: c_int) {
+    let d = &mut *ptr::addr_of_mut!(_r_debug);
+    (d.map, d.stop, d.state, d.loader) = (st().main, _dl_debug_state as usize, state, (*st().libc).base);
+    _dl_debug_state();
+}
+/// For LD_PROFILE, which nothing here writes
+#[no_mangle]
+pub extern "C" fn _dl_mcount(_from: usize, _own: usize) {}
 
 #[no_mangle]
 pub unsafe extern "C" fn dlmopen(_lmid: isize, file: *const c_char, mode: c_int) -> *mut c_void {

@@ -343,7 +343,11 @@ unsafe fn take_special(m: *mut Mutex, wait: Wait) -> c_int {
         (*m).count = 1;
         return 0;
     }
-    if let Some(r) = again(m, (*m).lock.load(Ordering::Relaxed) & TID == me as u32, wait) {
+    let mine = (*m).lock.load(Ordering::Relaxed) & TID == me as u32;
+    if mine && kind & KIND_MASK == MUTEX_ERRORCHECK {
+        return EDEADLK;
+    }
+    if let Some(r) = again(m, mine, wait) {
         return r;
     }
     if robust {
@@ -580,7 +584,7 @@ unsafe fn unlock_special(m: *mut Mutex) -> c_int {
     let kind = (*m).kind;
     let robust = kind & KIND_ROBUST != 0;
     let mine = if kind & KIND_PROTECT != 0 { (*m).owner.load(Ordering::Relaxed) == tid() } else { (*m).lock.load(Ordering::Relaxed) & TID == tid() as u32 };
-    if !mine && (robust || kind & KIND_MASK != 0) {
+    if !mine && (robust || kind & KIND_INHERIT != 0 || matches!(kind & KIND_MASK, MUTEX_RECURSIVE | MUTEX_ERRORCHECK)) {
         return EPERM;
     }
     if kind & KIND_MASK == MUTEX_RECURSIVE && (*m).count > 1 {
