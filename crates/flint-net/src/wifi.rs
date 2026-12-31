@@ -216,6 +216,7 @@ fn set_status(link: &Link, state: &str, ssid: Option<&[u8]>, more: &[(&str, Stri
         f.push(("ssid_hex", hex(s)));
     }
     f.extend(more.iter().cloned());
+    log(&format!("STATUS {f:?}"));
     write_status(&link.name, &f);
 }
 

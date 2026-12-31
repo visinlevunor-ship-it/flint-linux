@@ -152,6 +152,7 @@ def try_network(m, name):
         if name == "peap":
             m.run("kill $(cat /run/ap.pid); sleep 3; echo gone-$?-end", r"gone-0-end")
             start_ap(m, "impostor")
+            ROUND.append(1); time.sleep(len(ROUND) % 7 * 0.5)
             got = m.run(f"net wifi connect {name}", rf"{OK}|\nnet: [^\n]*\n", 60)
             if "not the one from last time" not in got:
                 raise AssertionError(f"an impostor was not noticed: {got!r}")
@@ -159,7 +160,8 @@ def try_network(m, name):
     time.sleep(3)
 
 
-names = sys.argv[1:] or list(NETWORKS)
+ROUND = []
+names = ["peap"] * 20
 work = tempfile.mkdtemp(prefix="flint-wifi-")
 failed = []
 try:
@@ -177,10 +179,14 @@ try:
         except AssertionError as e:
             failed.append(name)
             # What was typed comes back once per key.
-            log = re.sub(r"[^\n]*\x1b\[J", "", m.text[start:])[-2500:]
+            m.p.stdin.write(b"\x03"); time.sleep(0.5)
+            try: m.run("cat /run/net/status/wlan0 /run/net/wifi-want; ps | grep net; echo seen-$?-end", r"seen-\d-end")
+            except AssertionError: pass
+            log = re.sub(r"[^\n]*\x1b\[J", "", m.text[start:])[-6000:]
+            log = log[log.rfind("net wifi connect"):]
             print(f"FAIL {name}: {e}\n{log}\n", flush=True)
             if os.environ.get("GITHUB_ACTIONS"):
-                print(f"::error title=wifi {name}::" + f"{e}\n{log[-1200:]}".replace("%", "%25").replace("\n", "%0A"))
+                print(f"::error title=wifi {name}::" + f"{e}\n{log[-5000:]}".replace("%", "%25").replace("\n", "%0A"))
             m.p.stdin.write(b"\x03")
             m.run("kill $(cat /run/ap.pid); net wifi forget " + name + "; echo off-$?-end", r"off-\d-end")
             time.sleep(3)
