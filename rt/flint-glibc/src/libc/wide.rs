@@ -20,7 +20,8 @@ type P = *mut c_void;
 
 /// Does the locale have this character?
 pub fn known(c: u32) -> bool {
-    c < 0x80 || ctype_utf8() && c < 0x11_0000 && !(0xd800..0xe000).contains(&c)
+    // Like glibc, up to what four bytes can hold.
+    c < 0x80 || ctype_utf8() && c < 0x20_0000 && !(0xd800..0xe000).contains(&c)
 }
 /// The length of the character at `p`; 0 if it is none.
 pub unsafe fn char_len(p: *const u8) -> usize {
@@ -382,9 +383,7 @@ pub unsafe extern "C" fn wctrans_l(name: *const c_char, _l: P) -> usize {
 
 #[no_mangle]
 pub unsafe extern "C" fn open_wmemstream(p: *mut *mut wchar_t, n: *mut size_t) -> *mut FILE {
-    let c = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(WideMem { text: Vec::new(), pos: 0, part: 0, left: 0, out: p, size: n }));
-    *p = ptr::null_mut();
-    (*c).publish();
+    let c = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(WideMem { text: Vec::new(), pos: 0, part: 0, left: 0, own: ptr::null_mut(), out: p, size: n }));
     let f = stdio::fopencookie(c.cast(), b"w\0".as_ptr(), stdio::CookieFns { read: None, write: Some(mem_write), seek: Some(mem_seek), close: Some(mem_close) });
     if !f.is_null() {
         // Nothing waits in a buffer, so positions are always in characters.
@@ -399,15 +398,19 @@ struct WideMem {
     pos: usize,
     part: u32,
     left: u8,
+    /// What `out` was last set to. The caller's pointer means nothing until then.
+    own: *mut wchar_t,
     out: *mut *mut wchar_t,
     size: *mut size_t,
 }
 impl WideMem {
-    unsafe fn publish(&self) {
-        let p = super::umem::realloc((*self.out).cast(), (self.text.len() + 1) * 4).cast::<wchar_t>();
+    unsafe fn publish(&mut self) {
+        let p = super::umem::realloc(self.own.cast(), (self.text.len() + 1) * 4).cast::<wchar_t>();
         if !p.is_null() {
             ptr::copy_nonoverlapping(self.text.as_ptr(), p, self.text.len());
-            *p.add(self.text.len()) = 0;
+            // The text the caller sees ends at the position.
+            *p.add(self.pos.min(self.text.len())) = 0;
+            self.own = p;
             *self.out = p;
             *self.size = self.pos.min(self.text.len());
         }
@@ -448,7 +451,7 @@ unsafe extern "C" fn mem_seek(c: P, off: *mut i64, whence: c_int) -> c_int {
     0
 }
 unsafe extern "C" fn mem_close(c: P) -> c_int {
-    let m = alloc::boxed::Box::from_raw(c.cast::<WideMem>());
+    let mut m = alloc::boxed::Box::from_raw(c.cast::<WideMem>());
     m.publish();
     0
 }

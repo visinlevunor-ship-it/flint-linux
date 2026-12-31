@@ -38,7 +38,7 @@ for name in "$@"; do
         [ -z "${GITHUB_ACTIONS:-}" ] || grep -v '^ ' "$WORK/diff" | cut -c1-250 | split -C 3800 - "$WORK/part."
         for part in "$WORK"/part.*; do
             [ -f "$part" ] || continue
-            echo "::error title=glibc $name::$(sed 's/%/%25/g' "$part" | tr '\n' '~' | sed 's/~/%0A/g')"
+            printf '%s\n' "::error title=glibc $name::$(sed 's/%/%25/g' "$part" | tr '\n' '~' | sed 's/~/%0A/g')"
             rm "$part"
         done
     fi

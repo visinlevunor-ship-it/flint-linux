@@ -80,6 +80,8 @@ for a, b in zip(real, flint):
     name = x[0]
     if base(name) == "cpow" and any(number(h)[0] == "number" and abs(value(h)) > 10**9 for h in x[3:5]):
         continue  # the angle is noise in glibc: its rounding error is more than a full turn
+    if base(name) == "cpow" and any(number(h)[0] != "number" or number(h)[5] == 0 for h in x[x.index("=") + 1 : -1] + y[y.index("=") + 1 : -1]):
+        continue  # at the ends of the range glibc's error is a factor, not a few digits
     if len(x) != len(y) or x[: x.index("=")] != y[: y.index("=")]:
         bad[name, "different line"].append((a, b))
         continue

@@ -73,7 +73,9 @@ impl Hook {
             }
             slots.push(slot);
         }
-        let args: Vec<*const c_void> = slots.iter().map(|s| s.as_ptr().cast()).collect();
+        // For a type of the program's, the function gets a pointer to a pointer to it.
+        let own: Vec<*const c_void> = slots.iter().map(|s| s.as_ptr().cast()).collect();
+        let args: Vec<*const c_void> = own.iter().zip(types).map(|(p, t)| if (t & 0xff) as usize >= PA_LAST { ptr::from_ref(p).cast() } else { *p }).collect();
         let (mut text, mut len) = (ptr::null_mut(), 0);
         let f = stdio::open_memstream(&mut text, &mut len);
         if f.is_null() {

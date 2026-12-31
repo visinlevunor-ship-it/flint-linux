@@ -517,6 +517,8 @@ fn narrow<S: Real, T: Real>(errno: bool, f: impl FnOnce(&mut Ctx, &dyn Fn(S) -> 
         if n.class == Class::Nan { Num { m: if S::F.p >= T::F.p { n.m >> (S::F.p - T::F.p) } else { n.m << (T::F.p - S::F.p) }, ..n } } else { n }
     };
     let (r, flags) = flagged(T::F, |c| f(c, &to));
+    // Rounded towards zero, too big a result is the largest number, and no error.
+    let flags = if r.class == Class::Inf { flags } else { flags & !num::OVER };
     if errno && flags & (num::INVALID | num::POLE | num::OVER | num::VANISHED) != 0 {
         fl::errno::set(if flags & num::INVALID != 0 { 33 } else { 34 });
     }

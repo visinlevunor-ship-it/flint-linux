@@ -3,7 +3,7 @@
 struct point { int x, y; };
 static int pt; static int bit;
 static void read_point(void *mem, va_list *ap) { *(struct point *)mem = va_arg(*ap, struct point); }
-static int show_point(FILE *f, const struct printf_info *i, const void *const *a) { const struct point *p = a[0]; return fprintf(f, "(%*d,%d)%s%s", i->width, p->x, p->y, i->left ? "L" : "", i->alt ? "#" : ""); }
+static int show_point(FILE *f, const struct printf_info *i, const void *const *a) { const struct point *p = *(const struct point *const *)a[0]; return fprintf(f, "(%*d,%d)%s%s", i->width, p->x, p->y, i->left ? "L" : "", i->alt ? "#" : ""); }
 static int info_point(const struct printf_info *i, size_t n, int *t, int *s) { if (n) { t[0] = pt; s[0] = sizeof(struct point); } return 1; }
 static int show_two(FILE *f, const struct printf_info *i, const void *const *a) { return fprintf(f, "<%s:%d:%d:%d:%d:%c>", *(const char *const *)a[0], *(const int *)a[1], i->prec, i->is_long, !!(i->user & bit), i->pad); }
 static int info_two(const struct printf_info *i, size_t n, int *t, int *s) { if (n > 1) { t[0] = PA_STRING; t[1] = PA_INT; s[0] = sizeof(char *); s[1] = sizeof(int); } return 2; }

@@ -843,6 +843,10 @@ pub fn ret(n: usize) -> c_int {
 }
 
 pub unsafe fn vfprintf_va(f: *mut FILE, fmt: *const c_char, va: &mut Va) -> c_int {
+    // Not on a stream used for wide characters.
+    if stdio::fwide(f, -1) != -1 {
+        return -1;
+    }
     let _l = stdio::locked(f);
     let mut s = FileSink(f, false);
     let n = format(&mut s, fmt, va);

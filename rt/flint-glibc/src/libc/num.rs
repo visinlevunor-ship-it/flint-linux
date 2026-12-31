@@ -387,6 +387,7 @@ fn bessel(c: &mut Ctx, n: i64, x: Num, second: bool) -> Num {
     after_nan!(c, x);
     // J(-n) = (-1)^n J(n), and the same for Y.
     let flip = n < 0 && n & 1 == 1;
+    let odd_below = flip;
     let n = n.abs();
     if second {
         if x.is_zero() {
@@ -398,7 +399,7 @@ fn bessel(c: &mut Ctx, n: i64, x: Num, second: bool) -> Num {
     }
     let flip = flip != (!second && x.neg && n & 1 == 1);
     if x.is_inf() {
-        return zero(flip && !second && c.f.p != 113);
+        return zero(!second && if c.f.p == 113 { odd_below } else { flip });
     }
     if x.is_zero() {
         return if n == 0 { one(c.f) } else { zero(flip) };
