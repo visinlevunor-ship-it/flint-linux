@@ -55,7 +55,8 @@ KVER=$(make_ -s kernelrelease)
 echo "$KVER: $(grep -c '=y' .config) built in, $(grep -c '=m' .config) modules"
 [ "${3:-}" != config ] || exit 0
 
-make_ bzImage modules
+# -k: go on after an error, so that one run shows all of them.
+make_ -k bzImage modules
 make_ INSTALL_MOD_PATH="$OUT" INSTALL_MOD_STRIP=1 modules_install > /dev/null
 rm -f "$OUT/lib/modules/$KVER/build"
 mkdir -p "$OUT/boot"
