@@ -4,6 +4,7 @@
 //! the services in /etc/flint/services. Shutdown is requested with signals
 //! (see `flint_core::PowerAction`; `poweroff`, `reboot` and `halt` send them).
 
+mod journal;
 mod boot;
 mod config;
 mod shutdown;
@@ -134,11 +135,15 @@ fn run() -> ! {
     services.extend(added);
 
     boot::record_time();
+    journal::begin();
     let mut sup = Supervisor::new(services);
     loop {
         // PID 1 must survive its own bugs: a panic in one iteration is logged, not fatal.
         match panic::catch_unwind(AssertUnwindSafe(|| step(&mut sup, signals.as_ref()))) {
-            Ok(Some(action)) => shutdown::run(action),
+            Ok(Some(action)) => {
+                journal::end();
+                shutdown::run(action)
+            }
             Ok(None) => {}
             Err(_) => {
                 flint_err!("internal error in the supervisor loop, continuing");
@@ -152,6 +157,7 @@ fn run() -> ! {
 fn step(sup: &mut Supervisor, signals: Option<&libc::sigset_t>) -> Option<PowerAction> {
     sup.start_due();
     let sig = supervisor::wait_signal(signals, sup.timeout());
+    journal::trim();
     sup.reap(); // SIGCHLD coalesces, so always reap, whatever woke us
     let sig = sig?;
     if let Some(action) = PowerAction::from_signal(sig) {

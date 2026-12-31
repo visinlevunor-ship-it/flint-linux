@@ -22,10 +22,12 @@ package manager, networking, TLS, installer) is Flint's own code.
   base system is one static binary, `/bin/flint` (plus `su` and `passwd`).
 - **No musl, no glibc.** Flint's programs run on **flint-libc**, its own C library, written in
   Rust: from `_start` and the allocator to threads, DNS and the panic unwinder.
-- **Boots anywhere.** Its own UEFI bootloader, and drivers load automatically for whatever
+- **Starts in about 1.5 seconds**, from the kernel to the login prompt (in QEMU).
+- **Boots anywhere**, from Ventoy too. Its own UEFI bootloader, and drivers load automatically for whatever
   hardware it finds, including AMD and Intel graphics.
-- **Online by itself.** Wired networks work with no setup, and Wi-Fi works with WPA2. Flint
-  has its own DHCP, DNS, WPA2 and TLS 1.3 code, with hardware AES.
+- **Online by itself.** Wired networks work with no setup, and Wi-Fi works with WPA2,
+  WPA3 and enterprise logins (schools, offices). Flint has its own DHCP, DNS, Wi-Fi security and
+  TLS code, with hardware AES.
 - **Your USB stick keeps your stuff.** Packages, files and settings survive reboots.
 - **Installs next to your other OS**, or takes over the whole disk.
 - **Updates in one command.** `flint-update` updates the system and every package.
@@ -35,6 +37,12 @@ package manager, networking, TLS, installer) is Flint's own code.
 ## Try it
 
 You need a 64-bit PC with UEFI, with **Secure Boot turned off**.
+
+**Download** an image from the [releases](https://github.com/visinlevunor-ship-it/flint-linux/releases):
+*live* saves nothing, *persistent* keeps your files and packages. Copy it onto a
+[Ventoy](https://www.ventoy.net) stick, or write it to a stick of its own as in step 2.
+
+**Or build it yourself:**
 
 **1. Build the image.** This works on FreeBSD or Linux.
 
@@ -91,6 +99,7 @@ qemu-system-x86_64 -m 1G -machine q35 -bios /path/to/OVMF.fd -drive file=target/
 ```sh
 net wifi scan                     # Wi-Fi (a cable just works)
 net wifi connect "My Network"
+net wifi connect eduroam --user me@school.edu
 net                               # status
 
 pkg install zsh neovim ripgrep    # install software
@@ -144,12 +153,13 @@ To boot without saving anything to the stick, pick **Flint Linux Live** in the b
 
 ## Status
 
-**1.1, early development.** Flint is tested in QEMU, and reports from real hardware are very welcome.
+**1.2, early development.** Flint is tested in QEMU, and reports from real hardware are very welcome.
 
 Not there yet:
-- NVIDIA graphics beyond the basic framebuffer.
+- NVIDIA at full speed: cards use the open nouveau driver, and nobody has reported trying it on a
+  real one yet.
 - Programs built for glibc: Firefox, Java, Qt programs (Prism Launcher) and Mesa's OpenGL
-  run. Missing functions stop the program with a message naming them.
+  run, and every function of glibc 2.39 is there. Locales other than English are not.
 
 ## Docs
 

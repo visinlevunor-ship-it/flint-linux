@@ -44,6 +44,15 @@ shell without logging in, build with `SERVICES=image/etc/flint/services.qemu-she
 
 Every release was also checked in QEMU with OVMF.
 
+**1.2:** since this release GitHub does it on every change:
+- the live image and the persistent one, as `.img` and `.iso`, booted from a disk, a USB stick and
+  Ventoy, with the time each took; a file that is still there after a reboot (or not, for live)
+- joining 21 Wi-Fi networks of a real access point program (`hostapd`): WPA2, WPA3, and PEAP and TTLS
+  logins, with right and wrong passwords, and an impostor with the network's name
+- `tests/glibc`: the same programs on the real glibc and on flint-glibc, compared line by line (the
+  math functions on 491,000 inputs), and gdb debugging threads, all of it running on flint-glibc
+- secure time from Cloudflare's server
+
 **1.1** (flint-glibc):
 - `flint-update` from a Flint 1.0 image to 1.1 over a signed repository: the base system,
   kernel, drivers and firmware installed as packages, the new base image on the boot

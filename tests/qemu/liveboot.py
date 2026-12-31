@@ -112,6 +112,10 @@ try:
     print(f"ok   {note}", flush=True)
     if os.environ.get("GITHUB_ACTIONS"):
         print(f"::notice title={os.path.basename(IMAGE)}::{note}")
+    if os.environ.get("GITHUB_ACTIONS") and opt.mark is None:
+        time.sleep(5)  # the remaining drivers
+        report("free -m", r"\nMem:[ \d]+", 24)
+        print(f"::notice title={os.path.basename(IMAGE)} memory::" + " ".join(re.findall(r"\n *(total[^\n]*)\n(Mem:[^\n]*)", serial())[-1]))
     report("ls /boot/FLINT", r"DRIVERS", 24)
     print("ok   the boot partition is mounted", flush=True)
     report("cat /proc/net/route", r"\n(eth|en)\w*\s+00000000\s", 40)

@@ -46,6 +46,14 @@ keys, film = monitor("keys"), monitor("film")
 frames, stop = [], threading.Event()
 
 
+def same(a, b):
+    """Is only the cursor different? It is two lines high, a letter is more."""
+    if a is None or len(a) != len(b):
+        return False
+    row = 3 * int(a.split(maxsplit=2)[1])
+    return sum(a[i:i + row] != b[i:i + row] for i in range(20, len(a), row)) < 4
+
+
 def shoot():
     """A picture whenever the screen has changed, with the time."""
     last = None
@@ -54,7 +62,7 @@ def shoot():
         f = f"{work}/{len(frames):05}.ppm"
         ask(film, f"screendump {f}")
         data = open(f, "rb").read()
-        if data == last:
+        if same(last, data):
             os.remove(f)
         else:
             frames.append((t, f))
@@ -95,14 +103,13 @@ try:
     type_keys("1")
     time.sleep(2.5)
     quiet(1.2, 20)
-    type_keys("root\n"); quiet(0.5, 5)
+    type_keys("root\n"); quiet(0.4, 5)
     type_keys("flint\n"); quiet(0.9, 8)
-    type_keys("pkg install fastfetch\n"); time.sleep(1.5); quiet(3, 60)
+    type_keys("pkg install fastfetch\n"); time.sleep(1.5); quiet(2, 60)
     type_keys("fastfetch\n"); time.sleep(1); quiet(1.5, 15)
     end = time.time()
     stop.set()
     camera.join()
-    # The cursor blinks: no picture for that would make the end look frozen, one is enough.
     with open(f"{work}/list", "w") as l:
         for (t, f), (n, _) in zip(frames, frames[1:] + [(end + 5, None)]):
             l.write(f"file '{f}'\nduration {n - t:.3f}\n")

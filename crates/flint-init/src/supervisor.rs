@@ -82,7 +82,7 @@ impl Slot {
                 flint_info!("started {} (pid {})", self.svc.name, child.id());
             }
             Err(e) => {
-                flint_err!("cannot start {}: {e}", self.svc.name);
+                crate::journal::loud(|| flint_err!("cannot start {}: {e}", self.svc.name));
                 self.schedule_after_exit(now);
             }
         }
@@ -171,7 +171,9 @@ impl Supervisor {
         if slot.finished {
             flint_info!("{} {how}", slot.svc.name);
         } else if slot.fast_fails > 0 {
-            flint_warn!("{} {how} after a short run; restarting in {:?}", slot.svc.name, backoff(slot.fast_fails));
+            let say = || flint_warn!("{} {how} after a short run; restarting in {:?}", slot.svc.name, backoff(slot.fast_fails));
+            // Without a login nobody could read the log.
+            if slot.svc.tty.is_some() { crate::journal::loud(say) } else { say() }
         } else if !(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0) {
             flint_info!("{} {how}; restarting", slot.svc.name);
         }

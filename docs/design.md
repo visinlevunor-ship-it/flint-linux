@@ -25,7 +25,9 @@ be setuid, because then it would run every program as root.
    `/etc/flint/services`. Services can respawn (with backoff) or run once. Neither file allows
    shell syntax or quoting. `init --check DIR` validates them without booting. Packages add
    services as `/etc/flint/services.d/*.conf` files in the same format. A broken file, or one
-   that reuses a service name, is left out whole and logged, and the rest still start.
+   that reuses a service name, is left out whole and logged, and the rest still start. Booted with
+   `quiet`, as from the normal menu entries, what services say goes to `/run/flint/log` instead of the
+   screen.
 
 ## Drivers
 
@@ -55,8 +57,9 @@ more; this has not been measured yet.
 
 Graphics:
 - AMD and Intel GPUs get their drivers and firmware.
-- NVIDIA's nouveau is left out: without its large GSP firmware it would blank the screen. NVIDIA
-  cards keep the firmware framebuffer (`simpledrm`) instead.
+- NVIDIA cards get the open `nouveau` driver with its GSP firmware. Nobody has reported trying it on
+  a real card yet; `/etc/flint/modules.blacklist` turns it off, and the firmware's framebuffer
+  (`simpledrm`) is used instead.
 
 ## Disks and persistence
 
@@ -187,12 +190,18 @@ interpreter: `/lib64/ld-linux-x86-64.so.2`.
 - **Interposition.** A program may bring its own `malloc` (Firefox does): flint-glibc uses it
   for memory the program frees, and its own allocator for everything else.
 - **Coverage.** stdio and `printf`/`scanf` (checked against glibc's output), locales (C and
-  UTF-8), time zones (TZif files and POSIX rules), libm (exact or within about an ulp, checked
+  UTF-8), translations (`gettext`), time zones (TZif files and POSIX rules), libm (exact or within about an ulp, checked
   against glibc and against arbitrary precision), DNS and the resolver interface, `getifaddrs`
   over netlink, users and groups, `getopt`, `glob`, `fnmatch`, POSIX regular expressions
-  (leftmost-longest), `fts`, `syslog`, `obstack`. A function it does not have yet stops the
+  (leftmost-longest), `fts`, `syslog`, `obstack`, `argp`, thread cancellation, robust and priority-inheriting mutexes,
+  `libmvec`, and `libthread_db`, with which gdb sees threads. It has every function and variable
+  that glibc 2.39 offers to new programs (3,622). What glibc keeps only for programs built many
+  years ago is there too, except Sun's RPC and NIS. `tests/glibc` runs the same programs on the
+  real glibc and on this one, and compares what they print. A function it does not have stops the
   program with `flint-glibc: NAME is not implemented yet`; `FLINT_LD_DEBUG=1` lists them all
   at start.
+- **Not like glibc.** `dlclose` never unloads a library, `dlmopen` has only one namespace, and the
+  only locales are C and UTF-8 ones, with English names of days and months.
 
 The libraries those programs need (GTK and the like) are packaged from Ubuntu's archive,
 pinned by checksum, and installed in `/usr/lib/x86_64-linux-gnu`, which Flint's own
@@ -228,8 +237,8 @@ crates/flint-gzip      DEFLATE and gzip
 crates/flint-disk      GPT, FAT32 and ext4 formatting
 crates/flint-setup     flint-install, flint-update
 crates/flint-dev       driver loading, mountboot, the persistent root
-crates/flint-net       netd, net, ping: DHCP, Wi-Fi (nl80211, WPA2)
-crates/flint-crypto    SHA-512, X25519, Ed25519, AES-GCM, HKDF
+crates/flint-net       netd, net, ping: DHCP, Wi-Fi (nl80211, WPA2, WPA3, enterprise), secure time
+crates/flint-crypto    SHA-2, X25519, Ed25519, P-256, P-384, RSA, AES-GCM, HKDF, certificates
 crates/flint-web       DNS, TLS 1.3 client, HTTP downloads, fetch
 crates/flint-mkimage   host tool: initramfs, drivers, disk images
 crates/flint-libc      Flint's C library (replaces musl) and unwinder
