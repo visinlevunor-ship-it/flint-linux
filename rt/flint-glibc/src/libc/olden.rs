@@ -1113,21 +1113,21 @@ pub struct Feature {
 }
 #[no_mangle]
 pub unsafe extern "C" fn __x86_get_cpuid_feature_leaf(leaf: u32) -> *const Feature {
-    static mut ALL: [Feature; 10] = [Feature { cpuid: [0; 4], active: [0; 4] }; 10];
+    static mut ALL: [Feature; 11] = [Feature { cpuid: [0; 4], active: [0; 4] }; 11];
     static DONE: AtomicU32 = AtomicU32::new(0);
     let all = &mut *ptr::addr_of_mut!(ALL);
     if DONE.load(Ordering::Acquire) == 0 {
-        for (i, f) in all[..9].iter_mut().enumerate() {
+        for (i, f) in all[..10].iter_mut().enumerate() {
             *f = feature(i);
         }
         DONE.store(1, Ordering::Release);
     }
-    all.as_ptr().add((leaf as usize).min(9))
+    all.as_ptr().add((leaf as usize).min(10))
 }
 unsafe fn feature(i: usize) -> Feature {
     use core::arch::x86_64::{__cpuid_count, __get_cpuid_max, _xgetbv};
-    // The leaves of glibc's enum: 1, 7, 0x80000001, 0xd/1, 0x80000007, 0x80000008, 7/1, 0x19, 0x14/0
-    let (leaf, sub) = [(1, 0), (7, 0), (0x8000_0001, 0), (0xd, 1), (0x8000_0007, 0), (0x8000_0008, 0), (7, 1), (0x19, 0), (0x14, 0)][i];
+    // The leaves of glibc's enum: 1, 7, 0x80000001, 0xd/1, 0x80000007, 0x80000008, 7/1, 0x19, 0x14/0, 0x24/0
+    let (leaf, sub) = [(1, 0), (7, 0), (0x8000_0001, 0), (0xd, 1), (0x8000_0007, 0), (0x8000_0008, 0), (7, 1), (0x19, 0), (0x14, 0), (0x24, 0)][i];
     if leaf > __get_cpuid_max(leaf & 0x8000_0000).0 {
         return Feature { cpuid: [0; 4], active: [0; 4] };
     }
@@ -1155,7 +1155,7 @@ unsafe fn feature(i: usize) -> Feature {
         1 => {
             keep(0, &[], &[], &[], &[]);
             keep(1, &[0, 3, 4, 8, 9, 11, 18, 19, 23, 24, 29], &[5], &[16, 17, 21, 26, 27, 28, 30, 31], &[]);
-            keep(2, &[0, 3, 5, 8, 22, 25, 27, 28], &[9, 10], &[1, 6, 11, 12, 14], &[]);
+            keep(2, &[0, 3, 4, 5, 8, 22, 25, 27, 28], &[9, 10], &[1, 6, 11, 12, 14], &[]);
             keep(3, &[4, 11, 14, 16, 20], &[], &[2, 3, 8, 23], &[22, 24, 25]);
         }
         2 => {
@@ -1177,9 +1177,16 @@ unsafe fn feature(i: usize) -> Feature {
             keep(0, &[3, 10, 11, 12, 22], &[4, 23], &[5], &[21]);
             keep(1, &[], &[], &[], &[]);
             keep(2, &[], &[], &[], &[]);
-            keep(3, &[14], &[4, 5], &[], &[]);
+            keep(3, &[14], &[4, 5, 19], &[], &[]);
         }
         7 => a = [0, cpuid[1] & one(&[0, 2]), 0, 0],
+        9 => {
+            // AVX10: how wide its registers may be
+            keep(0, &[], &[], &[], &[]);
+            keep(1, &[], &[16, 17], &[18], &[]);
+            keep(2, &[], &[], &[], &[]);
+            keep(3, &[], &[], &[], &[]);
+        }
         _ => a = [0; 4],
     }
     Feature { cpuid, active: a }

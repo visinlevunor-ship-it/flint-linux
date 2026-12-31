@@ -38,6 +38,7 @@ You need a 64-bit UEFI PC with Secure Boot turned off. Log in as `root` with the
 - **Time zones:** `flint-setup` takes a city.
 - **The shell:** `trap`, aliases, `set -euo pipefail`, arrays and `[[ ]]`.
 - **Colours** in the prompt, the boot messages, `ls` and `pkg`. `NO_COLOR=1` turns them off in programs.
+- **`credits`** says who made it.
 - **All of glibc's functions.** The part of Flint that runs programs made for other distros now has all 3,622 functions and variables that glibc 2.39 offers to new programs. Thousands of calls are compared with the real glibc on every change.
 
 ## Known gaps

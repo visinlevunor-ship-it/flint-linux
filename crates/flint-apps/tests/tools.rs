@@ -289,6 +289,7 @@ fn chmod_and_chown() {
 #[test]
 fn uname_id_whoami_hostname() {
     assert_eq!(run(&["uname"]).stdout, "Linux\n");
+    assert_eq!(run(&["credits"]).stdout, format!("Flint Linux {}\nmade by crymiax\n", include_str!("../../../VERSION").trim()));
     assert_eq!(run(&["uname", "-s"]).stdout, "Linux\n");
     let a = run(&["uname", "-a"]).stdout;
     assert!(a.starts_with("Linux ") && a.split_whitespace().count() >= 5, "{a}");

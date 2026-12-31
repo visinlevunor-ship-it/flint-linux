@@ -5,6 +5,7 @@ chmod
 chown
 clear
 cp
+credits
 cut
 date
 df

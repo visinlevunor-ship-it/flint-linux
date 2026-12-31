@@ -1,4 +1,4 @@
-//! Small applets: true false echo pwd sleep clear sync uname hostname whoami id env kill.
+//! Small applets: true false echo pwd sleep clear credits sync uname hostname whoami id env kill.
 
 use std::ffi::CStr;
 use std::io::Write;
@@ -7,6 +7,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use flint_auth::files::{find_user_by_uid, parse_group, parse_passwd};
+use flint_core::color;
 
 use crate::util::{self, error};
 
@@ -125,6 +126,12 @@ pub fn pwd(_: &[String]) -> i32 {
 
 pub fn clear(_: &[String]) -> i32 {
     util::finish_output("clear", write!(std::io::stdout(), "\x1b[H\x1b[2J"))
+}
+
+pub fn credits(_: &[String]) -> i32 {
+    let name = format!("Flint Linux {}", flint_core::version::NUMBER);
+    let name = color::paint(color::stdout(), color::YELLOW, &name);
+    util::finish_output("credits", writeln!(std::io::stdout(), "{name}\nmade by crymiax"))
 }
 
 pub fn sync(_: &[String]) -> i32 {

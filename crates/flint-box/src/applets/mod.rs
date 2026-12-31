@@ -23,6 +23,7 @@ pub const TABLE: &[(&str, Applet)] = &[
     ("chown", files::chown),
     ("clear", basic::clear),
     ("cp", files::cp),
+    ("credits", basic::credits),
     ("cut", text::cut),
     ("date", more::date),
     ("df", more::df),

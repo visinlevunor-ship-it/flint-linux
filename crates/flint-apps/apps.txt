@@ -7,6 +7,7 @@ bin chmod
 bin chown
 bin clear
 bin cp
+bin credits
 bin cut
 bin date
 sbin devd
