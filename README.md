@@ -147,7 +147,7 @@ To boot without saving anything to the stick, pick **Flint Linux Live** in the b
 **1.1, early development.** Flint is tested in QEMU, and reports from real hardware are very welcome.
 
 Not there yet:
-- WPA3-only and enterprise Wi-Fi.
+- Enterprise Wi-Fi.
 - Authenticated time (NTS): the clock is set with plain SNTP.
 - NVIDIA graphics beyond the basic framebuffer.
 - Programs built for glibc: Firefox, Java, Qt programs (Prism Launcher) and Mesa's OpenGL

@@ -93,6 +93,30 @@ pub fn prf(key: &[u8], label: &str, data: &[u8], len: usize) -> Vec<u8> {
     out
 }
 
+/// AES-128-CMAC (RFC 4493): the message check of WPA3 and other SHA-256 key exchanges.
+pub fn cmac(key: &[u8; 16], data: &[u8]) -> [u8; 16] {
+    let aes = Aes128::new(key);
+    let double = |b: u128| (b << 1) ^ (0x87 & 0u128.wrapping_sub(b >> 127));
+    let mut l = [0u8; 16];
+    aes.encrypt(&mut l);
+    let k1 = double(u128::from_be_bytes(l));
+    let blocks = data.len().div_ceil(16).max(1);
+    let mut x = 0u128;
+    for i in 0..blocks {
+        let part = &data[16 * i..data.len().min(16 * i + 16)];
+        let mut b = [0u8; 16];
+        b[..part.len()].copy_from_slice(part);
+        if i + 1 == blocks {
+            let last = if part.len() == 16 { k1 } else { b[part.len()] = 0x80; double(k1) };
+            x ^= last;
+        }
+        let mut c = (x ^ u128::from_be_bytes(b)).to_be_bytes();
+        aes.encrypt(&mut c);
+        x = u128::from_be_bytes(c);
+    }
+    x.to_be_bytes()
+}
+
 pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
@@ -115,6 +139,15 @@ mod tests {
         assert_eq!(hex(&sha1(&[b'a'; 1000])), "291e9a6c66994949b57ba5e650361e98fc36b1ba");
         assert_eq!(hex(&hmac_sha1(&[0x0b; 20], &[b"Hi There"])), "b617318655057264e28bc0b6fb378c8ef146be00");
         assert_eq!(hex(&hmac_sha1(b"Jefe", &[b"what do ya want ", b"for nothing?"])), "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79");
+    }
+
+    #[test]
+    fn cmac_rfc4493() {
+        let k: [u8; 16] = unhex("2b7e151628aed2a6abf7158809cf4f3c").unwrap().try_into().unwrap();
+        let m = unhex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710").unwrap();
+        for (len, want) in [(0, "bb1d6929e95937287fa37d129b756746"), (16, "070a16b46b4d4144f79bdd9dd04a287c"), (40, "dfa66747de9ae63030ca32611497c827"), (64, "51f0bebf7e3b9d92fc49741779363cfe")] {
+            assert_eq!(hex(&cmac(&k, &m[..len])), want);
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! Wi-Fi for netd: saved networks, scanning, joining the best known network (open or
-//! WPA2-Personal), staying connected through group rekeys, and reconnecting when the
+//! Wi-Fi for netd: saved networks, scanning, joining the best known network (open,
+//! WPA2 or WPA3), staying connected through group rekeys, and reconnecting when the
 //! connection drops.
 
 use std::fs;
@@ -16,6 +16,7 @@ use crate::netd::{self, log, nap, write_status, RELOAD, RUN_DIR};
 use crate::nl80211::{self, Bss, Event, Nl80211, Security};
 use crate::packet::{PacketSocket, ETH_P_PAE};
 use crate::rtnl::{Link, Rtnl};
+use crate::sae::{self, Sae};
 
 /// Saved networks. In the image this is a symlink to the boot partition (/boot/FLINT/NETWORKS),
 /// so they survive a reboot of the live system.
@@ -28,8 +29,27 @@ pub const WANT: &str = "/run/net/wifi-want";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Saved {
     pub ssid: Vec<u8>,
-    /// None for an open network.
-    pub psk: Option<[u8; 32]>,
+    pub secret: Secret,
+}
+
+/// What it takes to join a network.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Secret {
+    Open,
+    /// WPA2 works with a key made from the password; WPA3 needs the password itself.
+    Password { psk: Option<[u8; 32]>, password: Option<Vec<u8>> },
+}
+
+impl Secret {
+    /// Is this enough to join `bss`?
+    pub fn fits(&self, bss: &Bss) -> bool {
+        match (bss.security, self) {
+            (Security::Open, Secret::Open) => true,
+            (Security::Wpa2 | Security::Wpa2Pmf, Secret::Password { psk, .. }) => psk.is_some(),
+            (Security::Wpa3, Secret::Password { password, .. }) => password.is_some(),
+            _ => false,
+        }
+    }
 }
 
 pub fn parse_networks(text: &str) -> Vec<Saved> {
@@ -41,27 +61,36 @@ pub fn parse_networks(text: &str) -> Vec<Saved> {
         }
         let f: Vec<&str> = line.split_whitespace().collect();
         let Some(ssid) = f.first().and_then(|s| unhex(s)).filter(|s| !s.is_empty() && s.len() <= 32) else { continue };
-        let psk = match f.get(1..) {
-            Some(["open"]) => None,
-            Some(["psk", k]) => match unhex(k).and_then(|k| <[u8; 32]>::try_from(k).ok()) {
-                Some(k) => Some(k),
-                None => continue,
-            },
+        let key = |k: &str| unhex(k).and_then(|k| <[u8; 32]>::try_from(k).ok());
+        let secret = match f.get(1..) {
+            Some(["open"]) => Secret::Open,
+            Some(["psk", k]) if key(k).is_some() => Secret::Password { psk: key(k), password: None },
+            Some(["pass", p]) if unhex(p).is_some() => Secret::Password { psk: None, password: unhex(p) },
+            Some(["psk", k, "pass", p]) if key(k).is_some() && unhex(p).is_some() => Secret::Password { psk: key(k), password: unhex(p) },
             _ => continue,
         };
         out.retain(|s| s.ssid != ssid);
-        out.push(Saved { ssid, psk });
+        out.push(Saved { ssid, secret });
     }
     out
 }
 
 pub fn format_networks(list: &[Saved]) -> String {
-    let mut s = String::from("# Saved Wi-Fi networks, written by `net wifi connect`.\n# SSID (hex)   psk KEY (hex, derived from the password)   or   open\n");
+    let mut s = String::from("# Saved Wi-Fi networks, written by `net wifi connect`.\n# SSID (hex), then: open, or psk KEY (from the password, for WPA2), pass PASSWORD (for WPA3), all in hex\n");
     for n in list {
-        match &n.psk {
-            Some(k) => s.push_str(&format!("{} psk {}\n", hex(&n.ssid), hex(k))),
-            None => s.push_str(&format!("{} open\n", hex(&n.ssid))),
+        s.push_str(&hex(&n.ssid));
+        match &n.secret {
+            Secret::Open => s.push_str(" open"),
+            Secret::Password { psk, password } => {
+                if let Some(k) = psk {
+                    s.push_str(&format!(" psk {}", hex(k)));
+                }
+                if let Some(p) = password {
+                    s.push_str(&format!(" pass {}", hex(p)));
+                }
+            }
         }
+        s.push('\n');
     }
     s
 }
@@ -196,6 +225,7 @@ impl Session {
                 Action::Send(f) => self.eapol.send_to(&self.ap, &f)?,
                 Action::InstallPairwise(tk) => self.nl.new_key(self.ifindex, Some(&self.ap), 0, nl80211::CIPHER_CCMP, &tk, &[])?,
                 Action::InstallGroup(idx, key, rsc) => self.nl.new_key(self.ifindex, None, idx, self.group_cipher, &key, &rsc)?,
+                Action::InstallManagement(idx, key, pn) => self.nl.new_key(self.ifindex, None, idx, nl80211::CIPHER_BIP, &key, &pn)?,
                 Action::Authorize => {
                     self.nl.authorize(self.ifindex, &self.ap)?;
                     authorized = true;
@@ -233,24 +263,89 @@ impl Session {
     }
 }
 
-/// Associate and, for WPA2, run the 4-way handshake. Err(message) says why it failed.
-fn join(link: &Link, bss: &Bss, psk: Option<[u8; 32]>) -> Result<Session, String> {
+/// WPA3's password handshake. Returns the key for the 4-way handshake.
+fn sae_login(nl: &mut Nl80211, events: &Nl80211, link: &Link, bss: &Bss, password: &[u8], our_mac: &[u8; 6]) -> Result<[u8; 32], String> {
+    const WRONG: &str = "wrong password (the access point did not accept it)";
+    let element = if bss.h2e { Some(sae::element_by_hash(&bss.ssid, password, b"", our_mac, &bss.bssid)) } else { sae::element_by_hunting(password, our_mac, &bss.bssid) };
+    let mut s = element.and_then(|e| Sae::new(e, bss.h2e, &random32(), &random32())).ok_or("cannot prepare the WPA3 handshake")?;
+    let start = if bss.h2e { sae::STATUS_H2E } else { 0 };
+    let mut send = |step, status, fields: &[u8]| {
+        nl.authenticate_sae(link.index, bss, step, status, fields).map_err(|e| match e.raw_os_error() {
+            Some(libc::EOPNOTSUPP | libc::EINVAL) => format!("this Wi-Fi card cannot do WPA3 with Flint ({e})"),
+            _ => format!("cannot start connecting: {e}"),
+        })
+    };
+    send(1, start, &s.commit(&[]))?;
+    let mut keys = None;
+    let mut early = None;
+    let end = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < end {
+        let (step, status, body) = match events.next_event(Duration::from_millis(500)).map_err(|e| e.to_string())? {
+            Some(Event::Auth(i, [3, step, status], body)) if i == link.index => (step, status, body),
+            Some(Event::AuthTimedOut(i)) if i == link.index => break,
+            _ => continue,
+        };
+        match (step, status) {
+            (1, sae::STATUS_TOKEN_NEEDED) if keys.is_none() => {
+                let token = s.token(&body).ok_or("the access point sent a broken WPA3 message")?;
+                send(1, start, &s.commit(&token))?;
+            }
+            (1, _) if status == start && keys.is_none() => {
+                let k = s.process(&body).ok_or("the access point sent a broken WPA3 message")?;
+                send(2, 0, &s.confirm(&k))?;
+                keys = Some(k);
+            }
+            (2, 0) => early = Some(body),
+            (2, _) => return Err(WRONG.into()),
+            (_, 0 | sae::STATUS_H2E) => {}
+            (_, n) => return Err(format!("the access point refused the connection (status {n})")),
+        }
+        if let (Some(k), Some(b)) = (&keys, &early) {
+            return if s.confirmed(k, b) { Ok(k.pmk) } else { Err(WRONG.into()) };
+        }
+    }
+    Err(if keys.is_some() { WRONG.into() } else { "the access point did not answer".into() })
+}
+
+/// Associate and run the 4-way handshake. Err(message) says why it failed.
+fn join(link: &Link, bss: &Bss, secret: &Secret) -> Result<Session, String> {
     let io = |e: io::Error| e.to_string();
     let mut nl = Nl80211::open().map_err(io)?;
     let events = Nl80211::events().map_err(io)?;
     let eapol = PacketSocket::open_proto(link.index, ETH_P_PAE).map_err(io)?;
     let _ = nl.disconnect(link.index);
-    let ie = psk.map(|_| nl80211::rsn_ie(bss.rsn.as_ref().map_or(nl80211::CIPHER_CCMP, |r| r.group)));
-    if let Err(e) = nl.connect(link.index, bss, ie.as_deref()) {
-        return Err(format!("cannot start connecting: {e}"));
-    }
+    let our_mac: [u8; 6] = link.mac.as_slice().try_into().map_err(|_| "no MAC address".to_string())?;
+    let group = bss.rsn.as_ref().map_or(nl80211::CIPHER_CCMP, |r| r.group);
+    let mut ie = (bss.security != Security::Open).then(|| nl80211::rsn_ie(group, bss.akm(), bss.mfp()));
+    let pmk = match secret {
+        Secret::Password { password: Some(p), .. } if bss.security == Security::Wpa3 => {
+            let ie = ie.get_or_insert_with(Vec::new);
+            if bss.h2e {
+                ie.extend_from_slice(&nl80211::RSNX_H2E);
+            }
+            let r = sae_login(&mut nl, &events, link, bss, p, &our_mac).and_then(|pmk| {
+                nl.associate(link.index, bss, ie).map(|()| Some(pmk)).map_err(|e| format!("cannot start connecting: {e}"))
+            });
+            if r.is_err() {
+                let _ = nl.deauthenticate(link.index, bss);
+            }
+            r?
+        }
+        _ => {
+            nl.connect(link.index, bss, ie.as_deref()).map_err(|e| format!("cannot start connecting: {e}"))?;
+            match secret {
+                Secret::Password { psk, .. } => *psk,
+                Secret::Open => None,
+            }
+        }
+    };
     let mut s = Session {
         nl,
         events,
         eapol,
         ifindex: link.index,
         ap: bss.bssid,
-        group_cipher: bss.rsn.as_ref().map_or(nl80211::CIPHER_CCMP, |r| r.group),
+        group_cipher: group,
         supplicant: None,
     };
     // Association result.
@@ -273,9 +368,12 @@ fn join(link: &Link, bss: &Bss, psk: Option<[u8; 32]>) -> Result<Session, String
             _ => {}
         }
     }
-    let Some(pmk) = psk else { return Ok(s) };
-    let our_mac: [u8; 6] = link.mac.as_slice().try_into().map_err(|_| "no MAC address".to_string())?;
-    s.supplicant = Some(Supplicant::new(pmk, s.ap, our_mac, ie.unwrap_or_default(), random32()));
+    let Some(pmk) = pmk else { return Ok(s) };
+    let mut supplicant = Supplicant::new(pmk, s.ap, our_mac, ie.unwrap_or_default(), random32(), bss.akm());
+    if s.ap == bss.bssid {
+        supplicant.ap_ie = bss.security_ie.clone();
+    }
+    s.supplicant = Some(supplicant);
     let end = Instant::now() + Duration::from_secs(12);
     while Instant::now() < end {
         wait_either(s.events.sock.fd(), s.eapol.raw_fd(), Duration::from_millis(300));
@@ -299,6 +397,10 @@ fn join(link: &Link, bss: &Bss, psk: Option<[u8; 32]>) -> Result<Session, String
                         return Ok(s);
                     }
                 }
+                Err(eapol::Error::Downgrade) => {
+                    let _ = s.nl.disconnect(link.index);
+                    return Err("the access point's security settings changed while connecting; someone may be interfering".into());
+                }
                 Err(eapol::Error::BadMic) => return Err("wrong password (the key did not match)".into()),
                 Err(_) => {}
             }
@@ -312,23 +414,10 @@ fn join(link: &Link, bss: &Bss, psk: Option<[u8; 32]>) -> Result<Session, String
 }
 
 /// Pick the network to join: the one asked for, else the strongest saved one.
-pub fn choose<'a>(found: &'a [Bss], saved: &[Saved], want: Option<&[u8]>) -> Option<(&'a Bss, Option<[u8; 32]>)> {
-    let usable = |b: &Bss| -> Option<Option<[u8; 32]>> {
-        let s = saved.iter().find(|s| s.ssid == b.ssid)?;
-        match (b.security, s.psk) {
-            (Security::Wpa2, Some(k)) => Some(Some(k)),
-            (Security::Open, None) => Some(None),
-            _ => None,
-        }
-    };
-    if let Some(w) = want {
-        if let Some(b) = found.iter().filter(|b| b.ssid == w).max_by_key(|b| b.signal) {
-            if let Some(k) = usable(b) {
-                return Some((b, k));
-            }
-        }
-    }
-    found.iter().filter_map(|b| usable(b).map(|k| (b, k))).max_by_key(|(b, _)| b.signal)
+pub fn choose<'a>(found: &'a [Bss], saved: &'a [Saved], want: Option<&[u8]>) -> Option<(&'a Bss, &'a Secret)> {
+    let usable = |b: &'a Bss| saved.iter().find(|s| s.ssid == b.ssid && s.secret.fits(b)).map(|s| (b, &s.secret));
+    let strongest = |only: Option<&[u8]>| found.iter().filter(|b| only.is_none_or(|w| b.ssid == w)).filter_map(usable).max_by_key(|(b, _)| b.signal);
+    want.and_then(|w| strongest(Some(w))).or_else(|| strongest(None))
 }
 
 pub fn manage(link: &Link, stop: &AtomicBool) {
@@ -381,7 +470,7 @@ pub fn manage(link: &Link, stop: &AtomicBool) {
         failures.retain(|(_, t)| t.elapsed() < Duration::from_secs(60));
         let want = wanted();
         let candidates: Vec<Bss> = found.iter().filter(|b| want.as_deref() == Some(&b.ssid[..]) || !failures.iter().any(|(s, _)| *s == b.ssid)).cloned().collect();
-        let Some((bss, psk)) = choose(&candidates, &saved, want.as_deref()) else {
+        let Some((bss, secret)) = choose(&candidates, &saved, want.as_deref()) else {
             let msg = match &want {
                 Some(w) if !found.iter().any(|b| &b.ssid == w) => format!("{} is not in range", ssid_text(w)),
                 _ => "no saved network in range".into(),
@@ -398,7 +487,7 @@ pub fn manage(link: &Link, stop: &AtomicBool) {
             _ => Vec::new(),
         };
         set_status(link, "connecting", Some(&bss.ssid), &request);
-        let mut session = match join(link, &bss, psk) {
+        let mut session = match join(link, &bss, secret) {
             Ok(s) => s,
             Err(e) => {
                 log(&format!("{}: {}: {e}", link.name, ssid_text(&bss.ssid)));
@@ -473,12 +562,16 @@ mod tests {
     use super::*;
 
     fn bss(ssid: &str, signal: i32, security: Security) -> Bss {
-        Bss { bssid: [0; 6], freq: 2412, signal, ssid: ssid.as_bytes().to_vec(), rsn: None, security, associated: false }
+        Bss { bssid: [0; 6], freq: 2412, signal, ssid: ssid.as_bytes().to_vec(), rsn: None, security_ie: Vec::new(), h2e: false, security, associated: false }
+    }
+
+    fn key(k: u8) -> Secret {
+        Secret::Password { psk: Some([k; 32]), password: None }
     }
 
     #[test]
     fn networks_file() {
-        let list = vec![Saved { ssid: b"home wifi".to_vec(), psk: Some([0xAB; 32]) }, Saved { ssid: b"cafe".to_vec(), psk: None }];
+        let list = vec![Saved { ssid: b"home wifi".to_vec(), secret: key(0xAB) }, Saved { ssid: b"new".to_vec(), secret: Secret::Password { psk: None, password: Some(b"p w".to_vec()) } }, Saved { ssid: b"both".to_vec(), secret: Secret::Password { psk: Some([1; 32]), password: Some(b"pw".to_vec()) } }, Saved { ssid: b"cafe".to_vec(), secret: Secret::Open }];
         let text = format_networks(&list);
         assert_eq!(parse_networks(&text), list);
         let messy = format!("{text}\nzz psk 00\n{} psk 1234\n{} open\n", hex(b"x"), hex(b"cafe"));
@@ -488,12 +581,17 @@ mod tests {
     #[test]
     fn choosing_a_network() {
         let found = vec![bss("cafe", -40, Security::Open), bss("home", -70, Security::Wpa2), bss("home", -60, Security::Wpa2), bss("work", -30, Security::Enterprise)];
-        let saved = vec![Saved { ssid: b"home".to_vec(), psk: Some([1; 32]) }, Saved { ssid: b"cafe".to_vec(), psk: None }, Saved { ssid: b"work".to_vec(), psk: Some([2; 32]) }];
+        let saved = vec![Saved { ssid: b"home".to_vec(), secret: key(1) }, Saved { ssid: b"cafe".to_vec(), secret: Secret::Open }, Saved { ssid: b"work".to_vec(), secret: key(2) }];
         let (b, k) = choose(&found, &saved, None).unwrap();
-        assert_eq!((b.ssid.as_slice(), b.signal, k), (&b"cafe"[..], -40, None), "strongest usable");
+        assert_eq!((b.ssid.as_slice(), b.signal, k), (&b"cafe"[..], -40, &Secret::Open), "strongest usable");
         let (b, k) = choose(&found, &saved, Some(b"home")).unwrap();
-        assert_eq!((b.ssid.as_slice(), b.signal, k), (&b"home"[..], -60, Some([1; 32])), "asked for, strongest access point of it");
+        assert_eq!((b.ssid.as_slice(), b.signal, k), (&b"home"[..], -60, &key(1)), "asked for, strongest access point of it");
         assert!(choose(&found[3..], &saved, None).is_none(), "enterprise is not usable");
         assert!(choose(&found, &[], None).is_none());
+        // A key made from the password is not enough for WPA3.
+        let wpa3 = [bss("home", -50, Security::Wpa3)];
+        assert!(choose(&wpa3, &saved, None).is_none());
+        let saved = [Saved { ssid: b"home".to_vec(), secret: Secret::Password { psk: None, password: Some(b"pw".to_vec()) } }];
+        assert!(choose(&wpa3, &saved, None).is_some());
     }
 }
