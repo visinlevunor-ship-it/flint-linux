@@ -83,8 +83,8 @@ extern "C" {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Ts {
-    sec: i64,
-    nsec: i64,
+    pub sec: i64,
+    pub nsec: i64,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -713,11 +713,11 @@ pub unsafe extern "C" fn msgctl(q: c_int, cmd: c_int, b: P) -> c_int {
 /// struct sigevent: value, signal, how to notify, then a thread id or a function.
 #[repr(C)]
 pub struct SigEvent {
-    value: usize,
-    signo: c_int,
-    notify: c_int,
-    function: usize,
-    attributes: *const c_void,
+    pub value: usize,
+    pub signo: c_int,
+    pub notify: c_int,
+    pub function: usize,
+    pub attributes: *const c_void,
     pad: [u64; 4],
 }
 const SIGEV_THREAD: c_int = 2;
@@ -731,7 +731,7 @@ struct ThreadTimer {
     tid: core::sync::atomic::AtomicI32,
     stop: core::sync::atomic::AtomicBool,
     function: unsafe extern "C" fn(usize),
-    value: usize,
+    pub value: usize,
 }
 use core::sync::atomic::Ordering::SeqCst;
 

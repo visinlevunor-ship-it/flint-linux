@@ -129,12 +129,16 @@ __strverscmp strverscmp
 __sysv_signal sysv_signal
 __toascii_l toascii
 __towctrans towctrans
+__towctrans_l towctrans_l
 __vfork vfork
 __vfscanf vfscanf
 __vsnprintf vsnprintf
 __vsscanf vsscanf
 __wait wait
 __waitpid waitpid
+__wcscasecmp_l wcscasecmp_l
+__wcsncasecmp_l wcsncasecmp_l
+__wctrans_l wctrans_l
 __write write
 acosf32 acosf
 acosf32x acos
@@ -144,6 +148,13 @@ acoshf32 acoshf
 acoshf32x acosh
 acoshf64 acosh
 acoshf64x acoshl
+aio_cancel64 aio_cancel
+aio_error64 aio_error
+aio_fsync64 aio_fsync
+aio_read64 aio_read
+aio_return64 aio_return
+aio_suspend64 aio_suspend
+aio_write64 aio_write
 asinf32 asinf
 asinf32x asin
 asinf64 asin
@@ -424,6 +435,7 @@ fromfpxf32 fromfpxf
 fromfpxf32x fromfpx
 fromfpxf64 fromfpx
 fromfpxf64x fromfpxl
+ftw64 ftw
 getdirentries64 getdirentries
 getpayloadf32 getpayloadf
 getpayloadf32x getpayload
@@ -465,6 +477,7 @@ lgammaf64 lgamma
 lgammaf64_r lgamma_r
 lgammaf64x lgammal
 lgammaf64x_r lgammal_r
+lio_listio64 lio_listio
 llogbf32 llogbf
 llogbf32x llogb
 llogbf64 llogb
@@ -531,6 +544,7 @@ nextupf32 nextupf
 nextupf32x nextup
 nextupf64 nextup
 nextupf64x nextupl
+nftw64 nftw
 powf32 powf
 powf32x pow
 powf64 pow
@@ -594,6 +608,7 @@ sqrtf64x sqrtl
 strfromf32 strfromf
 strfromf32x strfromd
 strfromf64 strfromd
+strfromf64x strfroml
 strtof32 strtof
 strtof32_l strtof_l
 strtof32x strtod
@@ -636,6 +651,14 @@ ufromfpxf64 ufromfpx
 ufromfpxf64x ufromfpxl
 updwtmpx updwtmp
 utmpxname utmpname
+wcstof32 wcstof
+wcstof32_l wcstof_l
+wcstof32x wcstod
+wcstof32x_l wcstod_l
+wcstof64 wcstod
+wcstof64_l wcstod_l
+wcstof64x wcstold
+wcstof64x_l wcstold_l
 wcswcs wcsstr
 y0f32 y0f
 y0f32x y0

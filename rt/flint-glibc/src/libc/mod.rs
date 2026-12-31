@@ -29,7 +29,9 @@ pub mod fts;
 pub mod hooks;
 pub mod scan;
 pub mod wide;
+pub mod background;
 pub mod db;
+pub mod ftw;
 pub mod extra;
 pub mod more;
 

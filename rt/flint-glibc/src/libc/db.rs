@@ -95,7 +95,7 @@ fn words(l: &[u8]) -> Vec<&[u8]> {
     l.split(|c| c.is_ascii_whitespace()).filter(|w| !w.is_empty()).collect()
 }
 fn commas(l: &[u8]) -> Vec<&[u8]> {
-    l.split(|c| *c == b',').map(<[u8]>::trim_ascii).filter(|w| !w.is_empty()).collect()
+    l.split(|c| *c == b',').map(<[u8]>::trim_ascii_start).filter(|w| !w.is_empty()).collect()
 }
 fn num<T: core::str::FromStr>(s: &[u8]) -> Option<T> {
     core::str::from_utf8(s).ok()?.parse().ok()
@@ -1115,8 +1115,17 @@ unsafe fn next_record(want: &dyn Fn(&Utmp) -> bool, o: *mut Utmp) -> bool {
         }
     }
     fl::sys::sc1(fl::sys::CLOSE, fd as usize);
-    if !found {
+    found
+}
+/// The same for a search, which says so when it finds nothing.
+unsafe fn search(want: &dyn Fn(&Utmp) -> bool, o: *mut Utmp) -> bool {
+    let e = fl::errno::get();
+    fl::errno::set(0);
+    let found = next_record(want, o);
+    if !found && fl::errno::get() == 0 {
         fl::errno::set(3); // ESRCH
+    } else if found {
+        fl::errno::set(e);
     }
     found
 }
@@ -1166,7 +1175,7 @@ pub unsafe extern "C" fn getutent_r(o: *mut Utmp, r: *mut *mut Utmp) -> c_int {
 #[no_mangle]
 pub unsafe extern "C" fn getutid(id: *const Utmp) -> *mut Utmp {
     let id = *id;
-    own_or_null(next_record(&|u| same_id(&id, u), ptr::addr_of_mut!(UTMP)))
+    own_or_null(search(&|u| same_id(&id, u), ptr::addr_of_mut!(UTMP)))
 }
 #[no_mangle]
 pub unsafe extern "C" fn getutid_r(id: *const Utmp, o: *mut Utmp, r: *mut *mut Utmp) -> c_int {
@@ -1175,17 +1184,17 @@ pub unsafe extern "C" fn getutid_r(id: *const Utmp, o: *mut Utmp, r: *mut *mut U
         fl::errno::set(EINVAL);
         return result(false, o, r);
     }
-    result(next_record(&|u| same_id(&id, u), o), o, r)
+    result(search(&|u| same_id(&id, u), o), o, r)
 }
 #[no_mangle]
 pub unsafe extern "C" fn getutline(l: *const Utmp) -> *mut Utmp {
     let l = *l;
-    own_or_null(next_record(&|u| same_line(&l, u), ptr::addr_of_mut!(UTMP)))
+    own_or_null(search(&|u| same_line(&l, u), ptr::addr_of_mut!(UTMP)))
 }
 #[no_mangle]
 pub unsafe extern "C" fn getutline_r(l: *const Utmp, o: *mut Utmp, r: *mut *mut Utmp) -> c_int {
     let l = *l;
-    result(next_record(&|u| same_line(&l, u), o), o, r)
+    result(search(&|u| same_line(&l, u), o), o, r)
 }
 unsafe fn write_at(fd: usize, u: *const Utmp, at: usize) -> bool {
     fl::sys::ret(fl::sys::sc4(18, fd, u as usize, SIZE, at)) == SIZE as isize
@@ -1254,6 +1263,7 @@ pub unsafe extern "C" fn login(u: *const Utmp) {
         n > 5 && tty.starts_with(b"/dev/")
     });
     if known {
+        utmpname(b"/var/run/utmp\0".as_ptr());
         let len = tty.iter().position(|c| *c == 0).unwrap_or(64);
         c.line = cut(&tty[5..len]);
         setutent();
@@ -1268,7 +1278,7 @@ pub unsafe extern "C" fn login(u: *const Utmp) {
 pub unsafe extern "C" fn logout(line: *const c_char) -> c_int {
     let mut want = *ptr::addr_of!(UTMP);
     want.line = cut(fl::mem::cstr(line));
-    setutent();
+    utmpname(b"/var/run/utmp\0".as_ptr());
     let mut u = want;
     let mut ok = next_record(&|r| same_line(&want, r), &mut u);
     if ok {
