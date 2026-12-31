@@ -21,6 +21,10 @@ with open(os.path.join(ROOT, "crates", "flint-apps", "apps.txt")) as f:
     APPS = [l.split()[1] for l in f if l.strip() and not l.startswith("#")]
 # The links named flint-*, plus flint-chkpwd, which is a binary of its own.
 FLINT_NAMED = sum(a.startswith("flint-") for a in APPS) + 1
+# The flint user's groups as id prints them: the kernel keeps them sorted by number.
+with open(os.path.join(ROOT, "image", "etc", "group")) as f:
+    GROUPS = [l.strip().split(":") for l in f if l.strip() and not l.startswith("#")]
+FLINT_GROUPS = ",".join(f"{g[2]}({g[0]})" for g in sorted(GROUPS, key=lambda g: int(g[2])) if g[0] == "flint" or "flint" in g[3].split(","))
 
 
 class Q:
@@ -128,7 +132,7 @@ try:
     q.send("exit\n"); q.expect("login: ", 30); step("exit returns to a fresh login prompt (respawn)")
 
     q.login("flint", "flint", "flint@flint:~$ "); step("flint logs in; prompt ends in $")
-    q.sh("/bin/id", "uid=1000(flint) gid=1000(flint) groups=5(tty),100(users),1000(flint)"); step("privileges dropped, groups set")
+    q.sh("/bin/id", f"uid=1000(flint) gid=1000(flint) groups={FLINT_GROUPS}"); step("privileges dropped, groups set")
     q.sh("echo P-$(pwd)", "P-/home/flint"); step("login lands in the home directory")
     q.sh("echo V-$PATH", "V-/usr/local/bin:/usr/bin:/bin"); step("non-root PATH")
     q.sh("/bin/touch ~/f; echo O-$(stat -c %U ~/f)", "O-flint"); step("home is writable and owned by the user")
@@ -177,5 +181,8 @@ except AssertionError as e:
     print(f"\nFAILED after {len(passed)} checks: {e}")
     print("---- last 40 lines of console ----")
     print("\n".join(q.buf.splitlines()[-40:]))
+    if os.environ.get("GITHUB_ACTIONS"):  # shown on the run's page
+        tail = "\n".join([f"after {len(passed)} checks: {e}"] + q.buf.splitlines()[-12:])
+        print("::error title=QEMU session::" + tail.replace("%", "%25").replace("\n", "%0A"))
     q.p.kill()
     sys.exit(1)
