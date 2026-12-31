@@ -246,9 +246,29 @@ impl Home {
             .map(|t| lines(&t))
     }
 
+    /// "FLINTPIC", width and height (low byte first), then the pixels' red, green and blue
+    fn unpack(&self, picture: &str) -> Result<(), String> {
+        let pic = crate::picture::read(&fs::read(picture).map_err(|e| e.to_string())?)?;
+        let mut out = b"FLINTPIC".to_vec();
+        out.extend((pic.width as u32).to_le_bytes());
+        out.extend((pic.height as u32).to_le_bytes());
+        out.extend(pic.rgb);
+        let dir = self.0.join(".cache/flint");
+        let e = |e: std::io::Error| e.to_string();
+        fs::create_dir_all(&dir).map_err(e)?;
+        fs::write(dir.join("wallpaper.new"), out).map_err(e)?;
+        fs::rename(dir.join("wallpaper.new"), dir.join("wallpaper")).map_err(e)
+    }
+
     fn write(&self, p: &Program, chosen: &BTreeMap<String, String>) -> Result<(), String> {
         let text: String = chosen.iter().map(|(k, v)| format!("{k} {v}\n")).collect();
         let text = if text.is_empty() { text } else { format!("# Made by: pkg config {} (you can change it by hand, too)\n{text}", p.name) };
+        // The picture, unpacked for programs without picture code of their own
+        for s in p.settings.iter().filter(|s| s.kind == Kind::Picture) {
+            if let Some(v) = chosen.get(&s.key).filter(|v| gradient(v).is_none()) {
+                self.unpack(v).map_err(|e| format!("{v}: {e}"))?;
+            }
+        }
         replace(&self.file(&p.name), &text)?;
         for (path, body) in &p.files {
             let mut out = String::new();

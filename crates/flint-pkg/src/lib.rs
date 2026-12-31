@@ -6,6 +6,7 @@ mod kernels;
 mod ops;
 mod pack;
 mod paths;
+pub mod picture;
 mod remote;
 mod resolve;
 mod settings;
