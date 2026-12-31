@@ -61,7 +61,11 @@ jobs:
         run: |
           image/fetch-kernel.sh > /dev/null
           kernels/gravel/compare.py build/linux/kernel /tmp/gravel image/drivers.conf | tee /tmp/missing
-          echo "::notice title=drivers::$(head -150 /tmp/missing | sed ':a;N;$!ba;s/\n/%0A/g')"
+          head -n 1 /tmp/missing > /tmp/short
+          # NAME of the folder, then its files: short enough for the run's page
+          sed 1d /tmp/missing | awk -F/ '{f=$NF; d=$0; sub("/" f "$", "", d); a[d]=a[d] " " f} END {for (d in a) print d ":" a[d]}' | sort >> /tmp/short
+          split -l 25 /tmp/short /tmp/part.
+          for p in /tmp/part.*; do echo "::notice title=drivers::$(sed ':a;N;$!ba;s/\n/%0A/g' "$p" | cut -c1-3900)"; done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-gravel
